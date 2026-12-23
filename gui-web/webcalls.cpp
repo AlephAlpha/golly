@@ -39,6 +39,7 @@ extern "C" {
     extern void jsEnableImgButton(const char* id, bool enable);
     extern void jsSetInnerHTML(const char* id, const char* text);
     extern void jsSetCheckBox(const char* id, bool flag);
+    extern void jsSetHelpText(const char* pagepath, const char* text);
     extern void jsMoveToAnchor(const char* anchor);
     extern void jsSetScrollTop(const char* id, int pos);
     extern int jsGetScrollTop(const char* id);
@@ -385,7 +386,7 @@ void ShowHelp(const char* filepath)
     }
     
     // update the contents of the help dialog
-    jsSetInnerHTML("help_text", contents.c_str());
+    jsSetHelpText(currpage.c_str(), contents.c_str());
 
     // if contents has 'body bgcolor="..."' then use that color, otherwise use white
     std::string bgcolor = "#FFF";

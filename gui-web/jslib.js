@@ -6,7 +6,8 @@ var LibraryGOLLY = {
 $GOLLY: {
     cancel_progress: false,     // cancel progress dialog?
     progstart: 0.0,             // time when jsBeginProgress is called
-    statusbar: null             // status bar element
+    statusbar: null,            // status bar element
+    help_images: []             // object URLs for images in current help page
 },
 
 // -----------------------------------------------------------------------------
@@ -216,6 +217,31 @@ jsGetCheckBox: function(id) {
 
 jsSetInnerHTML: function(id, text) {
     document.getElementById(UTF8ToString(id)).innerHTML = UTF8ToString(text);
+},
+
+// -----------------------------------------------------------------------------
+
+jsSetHelpText: function(pagepath, text) {
+    // display the contents of the given HTML file in the help dialog
+    var path = UTF8ToString(pagepath);
+    var dir = path.substring(0, path.lastIndexOf('/') + 1);
+    
+    // free any images used by the previous page
+    GOLLY.help_images.forEach(function(url) { URL.revokeObjectURL(url); });
+    GOLLY.help_images = [];
+    
+    // the browser can't see images stored in the virtual file system, so change the
+    // src attribute of each such image to a URL that refers to the file's data
+    // (other images are left unchanged; eg. about.gif is in the web server's images folder)
+    var html = UTF8ToString(text).replace(/(<img\s[^>]*?src=")([^":]+)"/gi, function(match, prefix, src) {
+        var imgpath = dir + src;
+        if (!FS.analyzePath(imgpath).exists) return match;
+        var type = 'image/' + src.substring(src.lastIndexOf('.') + 1).toLowerCase();
+        var url = URL.createObjectURL(new Blob([FS.readFile(imgpath)], {type: type}));
+        GOLLY.help_images.push(url);
+        return prefix + url + '"';
+    });
+    document.getElementById('help_text').innerHTML = html;
 },
 
 // -----------------------------------------------------------------------------
