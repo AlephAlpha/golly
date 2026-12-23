@@ -283,9 +283,7 @@ static int InitGL()
     if (glfwOpenWindow(100, 100, 8, 8, 8, 8, 0, 0, GLFW_WINDOW) != GL_TRUE) {
         // most likely cause is that WebGL is disabled or unavailable
         // (shell.html checks for WebGL but context creation can still fail)
-        Warning("Failed to create a WebGL context!\n"
-                "Make sure WebGL is enabled and hardware/graphics acceleration "
-                "is turned on in your browser's settings, then reload this page.");
+        Warning("Failed to create a WebGL context!");
         return GL_FALSE;
     }
     glfwSetWindowTitle("Golly");

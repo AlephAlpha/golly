@@ -1630,11 +1630,10 @@
         if (webgl_available()) {
             Module.print('Loading Golly...');
         } else {
-            var nowebgl = 'Sorry, but Golly can\'t run because WebGL is not available in this browser. ' +
-                          'Make sure WebGL is enabled and hardware/graphics acceleration is turned on ' +
-                          'in your browser\'s settings, then reload this page.';
-            Module.print(nowebgl);
-            alert(nowebgl);
+            Module.print('Golly can\'t run because WebGL is not available.');
+            alert('Golly can\'t run because WebGL is not available in this browser. ' +
+                  'Make sure WebGL is enabled and hardware/graphics acceleration is turned on ' +
+                  'in your browser\'s settings, then reload this page.');
             // stop loading golly.js and golly.data (the page remains visible but inactive)
             window.stop();
         }
