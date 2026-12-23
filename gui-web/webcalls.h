@@ -45,6 +45,10 @@ void ShowTextFile(const char* filepath);
 void ShowHelp(const char* filepath);
 // Display given HTML file in Help screen.
 
+bool FileIsLoading(const char* filepath);
+// Return true if given file is in the Help or Patterns folder and that folder is still
+// being downloaded. If so, the file will be opened when the download finishes.
+
 void WebWarning(const char* msg);
 // Beep and display message in a modal dialog.
 

@@ -54,6 +54,7 @@ extern "C" {
     extern void jsStoreRule(const char* rulepath);
     extern const char* jsGetSaveName(const char* currname);
     extern void jsSaveFile(const char* filename);
+    extern bool jsFileIsLoading(const char* filepath);
 }
 
 // -----------------------------------------------------------------------------
@@ -306,8 +307,21 @@ static void DisplayHelpDialog()
 
 // -----------------------------------------------------------------------------
 
+bool FileIsLoading(const char* filepath)
+{
+    return jsFileIsLoading(filepath);
+}
+
+// -----------------------------------------------------------------------------
+
 void ShowHelp(const char* filepath)
 {
+    // check if we have to wait for the Help folder to be downloaded
+    // (if filepath is empty and there is some history then only the dialog needs to be shown)
+    if (filepath[0] != 0 || page_history.size() == 0) {
+        if (FileIsLoading(filepath[0] == 0 ? currpage.c_str() : filepath)) return;
+    }
+
     if (filepath[0] == 0) {
         // this only happens if user hits 'h' key or clicks '?' button
         if (page_history.size() > 0) {
@@ -479,6 +493,7 @@ int DoHelpClick(const char* href)
         // open specified file
         std::string path = link.substr(5);
         FixURLPath(path);
+        if (FileIsLoading(path.c_str())) return 1;  // OpenLoadedFile will be called later
         OpenFile(path.c_str());
         // OpenFile will close help dialog if necessary (might not if .zip file)
         return 1;

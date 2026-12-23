@@ -1,5 +1,7 @@
 # Makefile for creating web app version of Golly using Emscripten.
-# Type "emmake make" to build golly.html, golly.js, golly.data, golly.wasm.
+# Type "emmake make" to build these files (all of them must be deployed):
+# golly.html, golly.js, golly.wasm, golly.data.wasm,
+# help.js, help.data.wasm, patterns.js, patterns.data.wasm
 # 
 # To test webGolly in Chrome/Firefox:
 # in Terminal: python3 -m http.server 8888
@@ -125,24 +127,37 @@ CXXFLAGS = -Izlib -I. -I../gollybase -I../gui-common -I../gui-common/MiniZip \
 
 TARGET = golly.html
 
+# file_packager is in the tools folder next to em++
+FILE_PACKAGER = $(dir $(shell which $(CXX)))tools/file_packager
+
+COMMON_HELP = ../gui-common/Help
+
 all: $(TARGET)
 
+# To speed up loading, golly.data.wasm only contains the Rules folder. The Help and Patterns
+# folders are put into separate packages that are loaded after Golly has started
+# (see load_packages in shell.html).
+#
+# The .data.wasm files are NOT WebAssembly code. They have that extension because many
+# web servers (including SourceForge) compress .wasm files but not .data files.
+
 $(TARGET): $(OBJECTS) jslib.js shell.html
+	$(FILE_PACKAGER) help.data.wasm --js-output=help.js --preload Help \
+    $(COMMON_HELP)/intro.html@/Help/intro.html \
+    $(COMMON_HELP)/tips.html@/Help/tips.html \
+    $(COMMON_HELP)/archives.html@/Help/archives.html \
+    $(COMMON_HELP)/refs.html@/Help/refs.html \
+    $(COMMON_HELP)/formats.html@/Help/formats.html \
+    $(COMMON_HELP)/bounded.html@/Help/bounded.html \
+    $(COMMON_HELP)/credits.html@/Help/credits.html \
+    $(COMMON_HELP)/algos.html@/Help/algos.html \
+    $(COMMON_HELP)/Algorithms@/Help/Algorithms \
+    $(COMMON_HELP)/Lexicon@/Help/Lexicon
+	$(FILE_PACKAGER) patterns.data.wasm --js-output=patterns.js --preload ../Patterns@/Patterns
 	$(CXX) $(CXXFLAGS) --js-library jslib.js --shell-file shell.html \
-    --preload-file ../Patterns@/Patterns \
     --preload-file ../Rules@/Rules \
-    --preload-file Help \
-    --preload-file ../gui-common/Help/intro.html@/Help/intro.html \
-    --preload-file ../gui-common/Help/tips.html@/Help/tips.html \
-    --preload-file ../gui-common/Help/archives.html@/Help/archives.html \
-    --preload-file ../gui-common/Help/refs.html@/Help/refs.html \
-    --preload-file ../gui-common/Help/formats.html@/Help/formats.html \
-    --preload-file ../gui-common/Help/bounded.html@/Help/bounded.html \
-    --preload-file ../gui-common/Help/credits.html@/Help/credits.html \
-    --preload-file ../gui-common/Help/algos.html@/Help/algos.html \
-    --preload-file ../gui-common/Help/Algorithms@/Help/Algorithms \
-    --preload-file ../gui-common/Help/Lexicon@/Help/Lexicon \
     -s TOTAL_MEMORY=320mb \
+    -s FORCE_FILESYSTEM=1 \
     -s EXPORTED_FUNCTIONS="[ '_main', '_ClearStatus', '_NewUniverse', '_ResizeCanvas', \
     '_SetViewport', '_StartStop', '_Next', '_Step', '_GoSlower', '_GoFaster', '_StepBy1', \
     '_Undo', '_Redo', '_Fit', '_ZoomOut', '_ZoomIn', '_Scale1to1', '_Reset', \
@@ -152,15 +167,17 @@ $(TARGET): $(OBJECTS) jslib.js shell.html
     '_Help', '_DoHelpClick', '_HelpBack', '_HelpNext', '_HelpContents', '_CloseHelp', \
     '_FileCreated', '_CancelProgress', '_CancelOpen', '_SaveFile', '_CancelSave', \
     '_StorePrefs', '_CancelPrefs', '_SaveLocalPrefs', '_FullScreen', '_ExitFullScreen', \
-    '_UnsavedChanges' ]" \
+    '_UnsavedChanges', '_OpenLoadedFile' ]" \
     -s EXPORTED_RUNTIME_METHODS="[ 'ccall', 'cwrap' ]" \
     -o $@ $(LDFLAGS) $(OBJECTS)
+	mv golly.data golly.data.wasm
 
 # Include these link-time settings above to catch errors:
 # --profiling -s ASSERTIONS=2 -s SAFE_HEAP=1
 
 clean:
-	$(RM) $(OBJECTS) $(TARGET) golly.js golly.data golly.wasm
+	$(RM) $(OBJECTS) $(TARGET) golly.js golly.wasm golly.data.wasm \
+    help.js help.data.wasm patterns.js patterns.data.wasm
 
 depend:
 	@$(CXX) $(CXXFLAGS) -MM $(SOURCES)

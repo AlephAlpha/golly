@@ -253,7 +253,7 @@
             overflow: auto;
         }
 
-        #progress_overlay {
+        #progress_overlay, #loading_overlay {
             visibility: hidden;
             position: absolute;
             left: 0px;
@@ -264,7 +264,7 @@
             z-index: 1001;
             background-color: rgba(0,0,0,0.1);
         }
-        #progress_dialog {
+        #progress_dialog, #loading_dialog {
             width: 300px;
             height: 100px;
             margin: 140px auto;
@@ -353,7 +353,7 @@
 <body>
     <script type="text/javascript">
         // golly_ready is set true by main() after Golly's data and OpenGL are initialized;
-        // until then the page is visible (golly.data might still be downloading) but none
+        // until then the page is visible (golly.data.wasm might still be downloading) but none
         // of the exported C routines can be safely called
         var golly_ready = false;
 
@@ -408,6 +408,108 @@
             resize_dialog('help_text');
             resize_dialog('info_text');
         });
+        
+        // To make Golly usable as soon as possible, golly.data.wasm only contains the Rules folder.
+        // The Help and Patterns folders are in separate packages (created by file_packager;
+        // see Makefile) that are downloaded in the background after main() has initialized Golly.
+        // If the user asks for a file before its package has arrived then we remember the file,
+        // show the loading dialog, and open the file when the package is ready.
+        var packages = {
+            help:     { title: 'Loading help...',     state: '', progress: '', data: null },
+            patterns: { title: 'Loading patterns...', state: '', progress: '', data: null }
+        };
+        var wanted_file = '';       // file to open when its package is ready
+        var wanted_package = '';    // name of that package
+        
+        function load_packages() {
+            // called once by main(); help is much smaller than patterns so get it first
+            load_package('help', function() { load_package('patterns'); });
+        };
+        
+        function load_package(name, whendone) {
+            var pkg = packages[name];
+            
+            function finish(state) {
+                pkg.state = state;
+                pkg.data = null;
+                if (wanted_package == name) {
+                    var filepath = wanted_file;
+                    cancel_loading();
+                    if (state == 'loaded') {
+                        openloaded = Module.cwrap('OpenLoadedFile', 'void', ['string']);
+                        openloaded(filepath);
+                    } else {
+                        alert('Failed to download ' + name + '.\n' +
+                              'Check your internet connection and then try again.');
+                    }
+                }
+                if (whendone) whendone();
+            };
+            
+            if (pkg.state == 'loading' || pkg.state == 'loaded') return;
+            pkg.state = 'loading';
+            pkg.progress = '';
+            
+            var xhr = new XMLHttpRequest();
+            xhr.onprogress = function(event) {
+                if (event.lengthComputable) {
+                    pkg.progress = 'Completed: ' + Math.floor(event.loaded / event.total * 100) + '%';
+                } else {
+                    // size is unknown if server compressed the file
+                    pkg.progress = 'Downloaded: ' + (event.loaded / 1000000).toFixed(1) + ' MB';
+                }
+                update_loading();
+            };
+            xhr.onerror = function() { finish('failed'); };
+            xhr.onload = function() {
+                if (xhr.status != 200) {
+                    finish('failed');
+                    return;
+                }
+                // run the script that copies the downloaded files into the virtual file system
+                // (it calls Module.getPreloadedPackage to get the data)
+                pkg.data = xhr.response;
+                var script = document.createElement('script');
+                script.onerror = function() { finish('failed'); };
+                script.onload = function() { finish('loaded'); };
+                script.src = name + '.js';
+                document.body.appendChild(script);
+            };
+            xhr.open('GET', name + '.data.wasm', true);     // see Makefile for why we use .wasm
+            xhr.responseType = 'arraybuffer';
+            xhr.send(null);
+        };
+        
+        // return true if given file is in a package that isn't available yet (called via jslib.js)
+        function file_is_loading(filepath) {
+            var name = '';
+            if (/^\/?Help\//.test(filepath)) name = 'help';
+            if (/^\/?Patterns\//.test(filepath)) name = 'patterns';
+            if (name == '' || packages[name].state == 'loaded') return false;
+            
+            wanted_file = filepath;
+            wanted_package = name;
+            update_loading();
+            document.getElementById('loading_overlay').style.visibility = 'visible';
+            
+            // try again if an earlier download failed
+            if (packages[name].state == 'failed') load_package(name);
+            return true;
+        };
+        
+        function update_loading() {
+            if (wanted_package == '') return;
+            var pkg = packages[wanted_package];
+            document.getElementById('loading_title').textContent = pkg.title;
+            document.getElementById('loading_percent').textContent = pkg.progress || 'Please wait...';
+        };
+        
+        // hide the loading dialog and forget the wanted file (the download continues)
+        function cancel_loading() {
+            wanted_file = '';
+            wanted_package = '';
+            document.getElementById('loading_overlay').style.visibility = 'hidden';
+        };
         
         // this event handler is active only while the open dialog is visible
         function on_file_change() {
@@ -542,6 +644,14 @@
             <div id="progress_title" style="margin-top:10px;"> title </div>
             <div id="progress_percent" style="margin-top:10px;"> percent </div>
             <div> <button type="button" style="margin-top:10px;" onclick="_CancelProgress()">Cancel</button> </div>
+        </div>
+    </div>
+
+    <div id="loading_overlay">
+        <div id="loading_dialog">
+            <div id="loading_title" style="margin-top:10px;"> title </div>
+            <div id="loading_percent" style="margin-top:10px;"> percent </div>
+            <div> <button type="button" style="margin-top:10px;" onclick="cancel_loading()">Cancel</button> </div>
         </div>
     </div>
 
@@ -1603,6 +1713,17 @@
                 console.log(text);
             },
             
+            // golly.js looks for golly.data but Makefile renames it so web servers will compress it
+            locateFile: function(filename, prefix) {
+                return prefix + (filename == 'golly.data' ? 'golly.data.wasm' : filename);
+            },
+
+            // called by golly.js, help.js and patterns.js; they do their own download if we return null
+            getPreloadedPackage: function(filename) {
+                var pkg = packages[filename.replace('.data.wasm', '')];
+                return pkg ? pkg.data : null;
+            },
+            
             canvas: document.getElementById('canvas'),
         }; // Module
         
@@ -1612,7 +1733,7 @@
         resize_dialog('info_text');
         
         // Golly needs WebGL to draw patterns, so check that it's available
-        // BEFORE loading golly.js and golly.data
+        // BEFORE loading golly.js and golly.data.wasm
         function webgl_available() {
             try {
                 var testcanvas = document.createElement('canvas');
@@ -1634,7 +1755,7 @@
             alert('Golly can\'t run because WebGL is not available in this browser. ' +
                   'Make sure WebGL is enabled and hardware/graphics acceleration is turned on ' +
                   'in your browser\'s settings, then reload this page.');
-            // stop loading golly.js and golly.data (the page remains visible but inactive)
+            // stop loading golly.js and golly.data.wasm (the page remains visible but inactive)
             window.stop();
         }
 

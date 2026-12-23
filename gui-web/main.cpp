@@ -1343,7 +1343,24 @@ void OpenClickedFile(const char* filepath)
 {
     ClearMessage();
     StopIfGenerating();
+    if (FileIsLoading(filepath)) return;    // OpenLoadedFile will be called later
     OpenFile(filepath);
+}
+
+} // extern "C"
+
+// -----------------------------------------------------------------------------
+
+extern "C" {
+
+void OpenLoadedFile(const char* filepath)
+{
+    // called from shell.html when a file requested earlier has been downloaded
+    if (strncmp(filepath, "/Help/", 6) == 0) {
+        StopAndHelp(filepath);
+    } else {
+        OpenClickedFile(filepath);
+    }
 }
 
 } // extern "C"
@@ -1686,6 +1703,14 @@ int OnKeyChanged(int keycode, int action)
     }
     
     // check if a modal dialog is visible
+    if (jsElementIsVisible("loading_overlay")) {
+        // this dialog can be on top of help dialog, so test it first
+        if (action == GLFW_PRESS && key == 27) {
+            EM_ASM( cancel_loading(); );        // see shell.html
+            return 1;   // call preventDefault
+        }
+        return 0;
+    }
     if (jsElementIsVisible("open_overlay") ||
         jsElementIsVisible("save_overlay") ||
         jsElementIsVisible("prefs_overlay") ||
@@ -2002,7 +2027,8 @@ int EMSCRIPTEN_KEEPALIVE main()
         // glfwSetMouseWheelCallback(...);
 
         // it's now safe for the page's event handlers to call our exported C routines
-        EM_ASM( golly_ready = true; );
+        // (load_packages starts downloading the Help and Patterns folders; see shell.html)
+        EM_ASM( golly_ready = true; load_packages(); );
 
         emscripten_set_main_loop(DoFrame, 0, 1);
     }

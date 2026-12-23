@@ -321,6 +321,13 @@ jsStoreRule: function(rulepath) {
 
 // -----------------------------------------------------------------------------
 
+jsFileIsLoading: function(filepathptr) {
+    // file_is_loading is implemented in shell.html
+    return file_is_loading(UTF8ToString(filepathptr));
+},
+
+// -----------------------------------------------------------------------------
+
 jsCancelProgress: function() {
     // user hit Cancel button in progress dialog
     GOLLY.cancel_progress = true;
