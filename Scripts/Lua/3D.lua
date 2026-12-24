@@ -5,12 +5,14 @@ using Golly.  Inspired by the work of Carter Bays and his colleagues
 (see http://www.cse.sc.edu/~bays/d4d4d4/).
 
 The 3D drawing is based on code in "Macintosh Graphics in Modula-2"
-by Russell L. Schnapp.  Note that orthographic projection is used to
-speed up rendering (because all live cells look the same at a given
-scale and rotation).
+by Russell L. Schnapp.  Perspective projection is used, so each cell
+has to be projected and drawn separately (see the 3D code in Golly's
+wxoverlay.cpp).  The projection used by displaycells3d must match the
+one used by ProjectPoint.
 
-Author: Andrew Trevorrow (andrew@trevorrow.com), Feb 2018.
+Author: Andrew Trevorrow (andrew@trevorrow.com), Dec 2026.
 
+Thanks to Claude (Opus 5.6) for implementing perspective projection.
 Thanks to Tom Rokicki for optimizing the generating code.
 Thanks to Chris Rowett for optimizing the rendering code and many
 other improvements.
@@ -22,7 +24,7 @@ nextgen3d           compute next generation
 setrule3d           set the rule for next generation calculation
 setsize3d           set the grid size
 setstep3d           set the step size modulus
-settrans3d          set the transformation matrix
+settrans3d          set the transformation (ie. rotation) matrix
 displaycells3d      display current grid
 setcelltype3d       set the cell shape for drawing
 setdepthshading3d   set whether depth shading should be used
@@ -66,7 +68,9 @@ local MAXSIZE = 100                 -- maximum size of empty cells
 local CELLSIZE = 15                 -- initial size of empty cells
 local ZOOMSIZE = CELLSIZE           -- used for mouse wheel zoom
 local HALFCELL = CELLSIZE/2.0       -- for drawing mid points of cells
-local LEN = CELLSIZE-BORDER*2       -- edge length of live cubes
+local EYEFACTOR = 2.5               -- distance from eye to middle of grid is EYEFACTOR*N*CELLSIZE
+                                    -- (smaller values exaggerate the perspective, but must be > 1.2
+                                    -- so that every part of the grid is in front of the eye)
 local DEGTORAD = math.pi/180.0      -- converts degrees to radians
 local HISTORYOFF = 0                -- history off
 local DEFAULTHISTORY = 100          -- default history longevity
@@ -136,9 +140,7 @@ local drawstate = 1                 -- for drawing/erasing cells
 local selstate = true               -- for selecting/deselecting cells
 local celltype = "cube"             -- draw live cell as cube/sphere/point
 local depthshading = true           -- whether using depth shading
-local depthlayers = 64              -- number of shading layers
-local depthrange = 224              -- rgb levels for depth shading
-local mindepth, maxdepth            -- minimum and maximum depth (with corner pointing at screen)
+local depthrange = 80               -- change in rgb levels from front to back of grid
 local xyline = { "lines" }          -- coordinates for batch line draw
 local xyln = 2                      -- index of next position in xyline
 local showhistory = HISTORYOFF      -- cell history longevity: 0 = off, >0 = on
@@ -175,14 +177,6 @@ local redostack = {}                -- stack of states that can be redone
 local startcount = 0                -- starting gencount (can be > 0)
 local startstate = {}               -- starting state (used by Reset)
 local dirty = false                 -- pattern has been modified?
-
-local refcube = {}                  -- invisible reference cube
-local rotrefz = {}                  -- Z coords of refcube's rotated vertices
-local rotx = {}                     -- rotated X coords for 8 vertices
-local roty = {}                     -- rotated Y coords for 8 vertices
-local rotz = {}                     -- rotated Z coords for 8 vertices
-local projectedx = {}               -- projected X coords for 8 vertices
-local projectedy = {}               -- projected Y coords for 8 vertices
 
 -- current transformation matrix
 local xixo, yixo, zixo
@@ -548,212 +542,44 @@ end
 
 --------------------------------------------------------------------------------
 
-local function TransformPoint(point)
-    -- rotate given 3D point
-    local x, y, z = point[1], point[2], point[3]
+local function ProjectPoint(x, y, z)
+    -- rotate given 3D point (relative to the middle of the grid) and then use
+    -- perspective projection to return its position in the overlay; also return
+    -- the scale at that point (> 1 if nearer than the middle of the grid)
     local newx = (x*xixo + y*xiyo + z*xizo)
     local newy = (x*yixo + y*yiyo + z*yizo)
     local newz = (x*zixo + y*ziyo + z*zizo)
-    --[[ or do this to rotate about grid axes
-    local newx = (x*xixo + y*yixo + z*zixo)
-    local newy = (x*xiyo + y*yiyo + z*ziyo)
-    local newz = (x*xizo + y*yizo + z*zizo)
-    --]]
-    return newx, newy, newz
+    -- the eye is in front of the grid at 0,0,-eyedist and the projection plane is at z = 0
+    local eyedist = EYEFACTOR*N*CELLSIZE
+    local scale = eyedist / (eyedist + newz)
+    return newx*scale + midx, newy*scale + midy, scale
 end
 
 --------------------------------------------------------------------------------
 
-local function HorizontalLine(x1, x2, y)
-    -- draw a horizontal line of pixels from x1,y to x2,y
-    ovt{"line", x1, y, x2, y}
-end
-
---------------------------------------------------------------------------------
-
-local function DrawEdge(start, finish)
-    DrawLine(projectedx[start],  projectedy[start],
-             projectedx[finish], projectedy[finish])
-end
-
---------------------------------------------------------------------------------
-
-local function FillFace(ax, ay, bx, by, cx, cy, dx, dy, shade)
-    -- fill given convex quadrilateral using modified code from here:
-    -- http://www-users.mat.uni.torun.pl/~wrona/3d_tutor/tri_fillers.html
-
-    -- relabel points so that ay <= by <= cy <= dy;
-    -- note that given vertices are in cyclic order, so a is opposite c
-    -- and b is opposite d
-    if ay > cy then
-        -- swap a and c (diagonally opposite)
-        ax, cx = cx, ax
-        ay, cy = cy, ay
-    end
-    if by > dy then
-        -- swap b and d (diagonally opposite)
-        bx, dx = dx, bx
-        by, dy = dy, by
-    end
-    -- we now have ay <= cy and by <= dy
-    if ay > by then
-        -- swap a and b
-        ax, bx = bx, ax
-        ay, by = by, ay
-    end
-    if cy > dy then
-        -- swap c and d
-        cx, dx = dx, cx
-        cy, dy = dy, cy
-    end
-
-    -- if top and/or bottom line is horizontal then we need to ensure
-    -- that lines a->c and b->d don't intersect
-    if ay == by then
-        if (ax - bx) * (cx - dx) < 0 then
-            -- swap ax and bx
-            ax, bx = bx, ax
-        end
-    elseif cy == dy then
-        if (ax - bx) * (cx - dx) < 0 then
-            -- swap cx and dx
-            cx, dx = dx, cx
-        end
-    end
-
-    -- calculate deltas for interpolation
-    local delta1 = 0.0
-    local delta2 = 0.0
-    local delta3 = 0.0
-    local delta4 = 0.0
-    if by-ay > 0 then delta1 = (bx-ax) / (by-ay) end
-    if cy-ay > 0 then delta2 = (cx-ax) / (cy-ay) end
-    if dy-by > 0 then delta3 = (dx-bx) / (dy-by) end
-    if dy-cy > 0 then delta4 = (dx-cx) / (dy-cy) end
-
-    -- draw horizontal segments from sx to ex (start and end X coords)
-    ov(shade)
-    local sx = ax
-    local sy = ay
-    local ex = sx
-    while sy < by do
-        HorizontalLine(round(sx), round(ex), sy)
-        sy = sy + 1
-        sx = sx + delta1
-        ex = ex + delta2
-    end
-    sx = bx
-    while sy < cy do
-        HorizontalLine(round(sx), round(ex), sy)
-        sy = sy + 1
-        sx = sx + delta3
-        ex = ex + delta2
-    end
-    ex = cx
-    while sy < dy do
-        HorizontalLine(round(sx), round(ex), sy)
-        sy = sy + 1
-        sx = sx + delta3
-        ex = ex + delta4
-    end
-end
-
---------------------------------------------------------------------------------
-
-local function CheckFaces(f1v1, f1v2, f1v3, f1v4,
-                          f2v1, f2v2, f2v3, f2v4)
-
-    local function ComputeShade(v1, v2)
-        -- return a shade of gray assuming a light source in front of grid
-        local x1, y1, z1 = rotx[v1], roty[v1], rotz[v1]
-        local x2, y2, z2 = rotx[v2], roty[v2], rotz[v2]
-        local costheta = (z1-z2) / sqrt( (x1-x2)*(x1-x2) +
-                                         (y1-y2)*(y1-y2) +
-                                         (z1-z2)*(z1-z2) )
-        -- costheta ranges from -1.0 to 1.0
-        local shade = 255 - int((costheta + 1.0) / 2.0 * 128)
-        return "rgba "..shade.." "..shade.." "..shade.." 255"
-    end
-
-    -- test rotated z coords to see which face is in front
-    if rotz[f1v1] < rotz[f2v1] then
-        FillFace(projectedx[f1v1], projectedy[f1v1],
-                 projectedx[f1v2], projectedy[f1v2],
-                 projectedx[f1v3], projectedy[f1v3],
-                 projectedx[f1v4], projectedy[f1v4],
-                 ComputeShade(f1v1, f2v1))
-    else
-        FillFace(projectedx[f2v1], projectedy[f2v1],
-                 projectedx[f2v2], projectedy[f2v2],
-                 projectedx[f2v3], projectedy[f2v3],
-                 projectedx[f2v4], projectedy[f2v4],
-                 ComputeShade(f2v1, f1v1))
-    end
-end
-
---------------------------------------------------------------------------------
-
-local function CreateCube(x, y, z)
-    -- create cube at given grid position
-    x = x * CELLSIZE + BORDER - MIDGRID
-    y = y * CELLSIZE + BORDER - MIDGRID
-    z = z * CELLSIZE + BORDER - MIDGRID
-
-    -- WARNING: vertex order used here is assumed by other code:
-    -- vertices 1,3,5,7 and 2,4,6,8 are front and back faces,
-    -- vertices 1,2,8,7 and 3,4,6,5 are bottom and top faces,
-    -- vertices 1,2,4,3 and 7,8,6,5 are left and right faces
-    --
-    --           +y
-    --            |
-    --            v4_________v6
-    --           /|         /|
-    --          / |        / |
-    --        v3__|______v5  |
-    --        |   |      |   |
-    --        |   v2_____|___v8___+x
-    --        |  /       |  /
-    --        | /        | /
-    --        v1_________v7
-    --       /
-    --     +z
-    --
-    return { {x    , y    , z+LEN},     -- v1
-             {x    , y    , z    },     -- v2
-             {x    , y+LEN, z+LEN},     -- v3
-             {x    , y+LEN, z    },     -- v4
-             {x+LEN, y+LEN, z+LEN},     -- v5
-             {x+LEN, y+LEN, z    },     -- v6
-             {x+LEN, y    , z+LEN},     -- v7
-             {x+LEN, y    , z    }      -- v8
-           }
+local function GetEyePosition()
+    -- return the eye's position relative to the unrotated grid
+    -- (the inverse of a rotation matrix is its transpose)
+    local eyedist = EYEFACTOR*N*CELLSIZE
+    return -eyedist*zixo, -eyedist*ziyo, -eyedist*zizo
 end
 
 --------------------------------------------------------------------------------
 
 local function DisplayLine(startpt, endpt)
-    -- use orthographic projection to transform line's start and end points
-    local newx, newy = TransformPoint(startpt)
-    local x1 = round(newx) + midx
-    local y1 = round(newy) + midy
-
-    newx, newy = TransformPoint(endpt)
-    local x2 = round(newx) + midx
-    local y2 = round(newy) + midy
-
-    DrawLine(x1, y1, x2, y2)
+    -- project line's start and end points
+    local x1, y1 = ProjectPoint(startpt[1], startpt[2], startpt[3])
+    local x2, y2 = ProjectPoint(endpt[1], endpt[2], endpt[3])
+    DrawLine(round(x1), round(y1), round(x2), round(y2))
 end
 
-----------------------------------------------------------------------
+--------------------------------------------------------------------------------
+
 local function AddLineToBatch(startpt, endpt)
-    -- use orthographic projection to transform line's start and end points
-    local x, y, z = startpt[1], startpt[2], startpt[3]
-    xyline[xyln] = (x*xixo + y*xiyo + z*xizo) + midx
-    xyline[xyln + 1] = (x*yixo + y*yiyo + z*yizo) + midy
+    -- project line's start and end points
+    xyline[xyln], xyline[xyln + 1] = ProjectPoint(startpt[1], startpt[2], startpt[3])
     xyln = xyln + 2
-    x, y, z = endpt[1], endpt[2], endpt[3]
-    xyline[xyln] = (x*xixo + y*xiyo + z*xizo) + midx
-    xyline[xyln + 1] = (x*yixo + y*yiyo + z*yizo) + midy
+    xyline[xyln], xyline[xyln + 1] = ProjectPoint(endpt[1], endpt[2], endpt[3])
     xyln = xyln + 2
 end
 
@@ -769,107 +595,100 @@ end
 
 --------------------------------------------------------------------------------
 
-function DrawRearAxes()
-    -- draw lattice lines and/or axes that are behind rotated reference cube
-    -- assuming vertex order set in CreateCube
-    local z1 = rotrefz[1]
-    local z2 = rotrefz[2]
-    local z3 = rotrefz[3]
-    local z7 = rotrefz[7]
+local function GetVisibleFaces()
+    -- return 6 flags indicating which outer faces of the grid are visible;
+    -- lo flags are for the faces at the most -ve x/y/z coordinate (where the
+    -- lattice lines are drawn) and hi flags are for the opposite faces
+    -- (note that with perspective projection it's possible for both the
+    -- lo and hi faces to be invisible)
+    local eyex, eyey, eyez = GetEyePosition()
+    local lo = -MIDGRID
+    local hi = lo + N*CELLSIZE
+    return eyex < lo, eyey < lo, eyez < lo,
+           eyex > hi, eyey > hi, eyez > hi
+end
 
+--------------------------------------------------------------------------------
+
+local function DrawAxes(xcolor, ycolor, zcolor, wanted)
+    -- draw each axis for which wanted returns true when passed the visibility
+    -- of the 2 grid faces that meet at that axis
+    local xlo, ylo, zlo, xhi, yhi, zhi = GetVisibleFaces()
+
+    -- draw thick anti-aliased lines
+    ov("blend 1")
+    ov("lineoption width 3")
+
+    -- the order here must match the order used in CreateAxes
+    if wanted(ylo, zlo) then ov(xcolor); DisplayLine(xaxes[1], xaxes[2]) end
+    if wanted(xlo, zlo) then ov(ycolor); DisplayLine(yaxes[1], yaxes[2]) end
+    if wanted(xlo, ylo) then ov(zcolor); DisplayLine(zaxes[1], zaxes[2]) end
+
+    if wanted(yhi, zlo) then ov(xcolor); DisplayLine(xaxes[3], xaxes[4]) end
+    if wanted(xlo, zhi) then ov(ycolor); DisplayLine(yaxes[3], yaxes[4]) end
+    if wanted(xhi, ylo) then ov(zcolor); DisplayLine(zaxes[3], zaxes[4]) end
+
+    if wanted(yhi, zhi) then ov(xcolor); DisplayLine(xaxes[5], xaxes[6]) end
+    if wanted(xhi, zhi) then ov(ycolor); DisplayLine(yaxes[5], yaxes[6]) end
+    if wanted(xhi, yhi) then ov(zcolor); DisplayLine(zaxes[5], zaxes[6]) end
+
+    if wanted(ylo, zhi) then ov(xcolor); DisplayLine(xaxes[7], xaxes[8]) end
+    if wanted(xhi, zlo) then ov(ycolor); DisplayLine(yaxes[7], yaxes[8]) end
+    if wanted(xlo, yhi) then ov(zcolor); DisplayLine(zaxes[7], zaxes[8]) end
+
+    ov("lineoption width 1")
+    ov("blend 0")
+end
+
+--------------------------------------------------------------------------------
+
+function DrawRearAxes()
+    -- draw lattice lines and/or axes that are behind the cells
     if showlines then
+        local xlo, ylo, zlo = GetVisibleFaces()
         ov(LINE_COLOR)
-        if z1 < z2 then
-            -- front face of rotated refcube is visible
+        if not zlo then
             for _, pt in ipairs(xylattice) do AddLineToBatch(pt[1], pt[2]) end
         end
-        if z1 >= z7 then
-            -- right face of rotated refcube is visible
+        if not xlo then
             for _, pt in ipairs(yzlattice) do AddLineToBatch(pt[1], pt[2]) end
         end
-        if z1 >= z3 then
-            -- top face of rotated refcube is visible
+        if not ylo then
             for _, pt in ipairs(xzlattice) do AddLineToBatch(pt[1], pt[2]) end
         end
         DrawBatchLines()
     end
 
     if showaxes then
-        -- draw darker anti-aliased lines for rear axes
-        ov("blend 1")
-        ov("lineoption width 3")
-
-        if z1 <  z2 or z1 >= z3 then ov(REARX_COLOR); DisplayLine(xaxes[1], xaxes[2]) end
-        if z1 <  z2 or z1 >= z7 then ov(REARY_COLOR); DisplayLine(yaxes[1], yaxes[2]) end
-        if z1 >= z7 or z1 >= z3 then ov(REARZ_COLOR); DisplayLine(zaxes[1], zaxes[2]) end
-
-        if z1 <  z2 or z1 <  z3 then ov(REARX_COLOR); DisplayLine(xaxes[3], xaxes[4]) end
-        if z1 >= z2 or z1 >= z7 then ov(REARY_COLOR); DisplayLine(yaxes[3], yaxes[4]) end
-        if z1 <  z7 or z1 >= z3 then ov(REARZ_COLOR); DisplayLine(zaxes[3], zaxes[4]) end
-
-        if z1 >= z2 or z1 <  z3 then ov(REARX_COLOR); DisplayLine(xaxes[5], xaxes[6]) end
-        if z1 >= z2 or z1 <  z7 then ov(REARY_COLOR); DisplayLine(yaxes[5], yaxes[6]) end
-        if z1 <  z3 or z1 <  z7 then ov(REARZ_COLOR); DisplayLine(zaxes[5], zaxes[6]) end
-
-        if z1 >= z2 or z1 >= z3 then ov(REARX_COLOR); DisplayLine(xaxes[7], xaxes[8]) end
-        if z1 <  z2 or z1 <  z7 then ov(REARY_COLOR); DisplayLine(yaxes[7], yaxes[8]) end
-        if z1 >= z7 or z1 <  z3 then ov(REARZ_COLOR); DisplayLine(zaxes[7], zaxes[8]) end
-
-        ov("lineoption width 1")
-        ov("blend 0")
+        -- use darker lines for rear axes
+        DrawAxes(REARX_COLOR, REARY_COLOR, REARZ_COLOR,
+                 function(face1, face2) return not (face1 and face2) end)
     end
 end
 
 --------------------------------------------------------------------------------
 
 function DrawFrontAxes()
-    -- draw lattice lines and/or axes that are in front of rotated reference cube
-    -- assuming vertex order set in CreateCube
-    local z1 = rotrefz[1]
-    local z2 = rotrefz[2]
-    local z3 = rotrefz[3]
-    local z7 = rotrefz[7]
-
+    -- draw lattice lines and/or axes that are in front of the cells
     if showlines then
+        local xlo, ylo, zlo = GetVisibleFaces()
         ov(LINE_COLOR)
-        if z1 >= z2 then
-            -- back face of rotated refcube is visible
+        if zlo then
             for _, pt in ipairs(xylattice) do AddLineToBatch(pt[1], pt[2]) end
         end
-        if z1 < z7 then
-            -- left face of rotated refcube is visible
+        if xlo then
             for _, pt in ipairs(yzlattice) do AddLineToBatch(pt[1], pt[2]) end
         end
-        if z1 < z3 then
-            -- bottom face of rotated refcube is visible
+        if ylo then
             for _, pt in ipairs(xzlattice) do AddLineToBatch(pt[1], pt[2]) end
         end
         DrawBatchLines()
     end
 
     if showaxes then
-        -- draw brighter anti-aliased lines for front axes
-        ov("blend 1")
-        ov("lineoption width 3")
-
-        if z1 >= z2 or z1 < z3 then ov(X_COLOR); DisplayLine(xaxes[1], xaxes[2]) end
-        if z1 >= z2 or z1 < z7 then ov(Y_COLOR); DisplayLine(yaxes[1], yaxes[2]) end
-        if z1 <  z7 or z1 < z3 then ov(Z_COLOR); DisplayLine(zaxes[1], zaxes[2]) end
-
-        if z1 >= z2 or z1 >= z3 then ov(X_COLOR); DisplayLine(xaxes[3], xaxes[4]) end
-        if z1 <  z2 or z1 <  z7 then ov(Y_COLOR); DisplayLine(yaxes[3], yaxes[4]) end
-        if z1 >= z7 or z1 <  z3 then ov(Z_COLOR); DisplayLine(zaxes[3], zaxes[4]) end
-
-        if z1 <  z2 or z1 >= z3 then ov(X_COLOR); DisplayLine(xaxes[5], xaxes[6]) end
-        if z1 <  z2 or z1 >= z7 then ov(Y_COLOR); DisplayLine(yaxes[5], yaxes[6]) end
-        if z1 >= z3 or z1 >= z7 then ov(Z_COLOR); DisplayLine(zaxes[5], zaxes[6]) end
-
-        if z1 <  z2 or z1 <  z3 then ov(X_COLOR); DisplayLine(xaxes[7], xaxes[8]) end
-        if z1 >= z2 or z1 >= z7 then ov(Y_COLOR); DisplayLine(yaxes[7], yaxes[8]) end
-        if z1 <  z7 or z1 >= z3 then ov(Z_COLOR); DisplayLine(zaxes[7], zaxes[8]) end
-
-        ov("lineoption width 1")
-        ov("blend 0")
+        -- use brighter lines for front axes
+        DrawAxes(X_COLOR, Y_COLOR, Z_COLOR,
+                 function(face1, face2) return face1 or face2 end)
     end
 end
 
@@ -922,387 +741,55 @@ end
 
 --------------------------------------------------------------------------------
 
-function CreateTranslucentCell(clipname, color)
-    -- create a clip containing a translucent cube with given color
-    ov("create "..(CELLSIZE*2).." "..(CELLSIZE*2).." "..clipname)
+function CreateCellColor(clipname, color)
+    -- create a tiny clip that tells displaycells3d which color to use when
+    -- drawing a certain type of cell (the clip is also used to draw points)
+    ov("create 1 1 "..clipname)
     ov("target "..clipname)
     ov(color)
-
-    -- temporarily change BORDER and LEN so CreateCube fills cell
-    local oldBORDER = BORDER
-    local oldLEN = LEN
-    BORDER = 1
-    LEN = CELLSIZE-2 - (CELLSIZE%2)
-
-    local midpos = N//2
-    local cube = CreateCube(midpos, midpos, midpos)
-
-    -- create cube's projected vertices (within clip)
-    for i = 1, 8 do
-        rotx[i], roty[i], rotz[i] = TransformPoint(cube[i])
-        projectedx[i] = round( rotx[i] ) + CELLSIZE
-        projectedy[i] = round( roty[i] ) + CELLSIZE
-    end
-
-    -- draw outer edges of cube then flood from center
-    if rotz[1] < rotz[2] then
-        -- front face is visible
-        if rotz[5] < rotz[3] then
-            -- right face is visible
-            DrawEdge(1,3)
-            if rotz[5] < rotz[7] then
-                -- top face is visible
-                DrawEdge(3,4)
-                DrawEdge(4,6)
-                DrawEdge(6,8)
-                DrawEdge(8,7)
-                DrawEdge(7,1)
-            else
-                -- bottom face is visible
-                DrawEdge(3,5)
-                DrawEdge(5,6)
-                DrawEdge(6,8)
-                DrawEdge(8,2)
-                DrawEdge(2,1)
-            end
-        else
-            -- left face is visible
-            DrawEdge(5,7)
-            if rotz[5] < rotz[7] then
-                -- top face is visible
-                DrawEdge(7,1)
-                DrawEdge(1,2)
-                DrawEdge(2,4)
-                DrawEdge(4,6)
-                DrawEdge(6,5)
-            else
-                -- bottom face is visible
-                DrawEdge(7,8)
-                DrawEdge(8,2)
-                DrawEdge(2,4)
-                DrawEdge(4,3)
-                DrawEdge(3,5)
-            end
-        end
-    else
-        -- back face is visible
-        if rotz[5] < rotz[3] then
-            -- right face is visible
-            DrawEdge(5,7)
-            if rotz[5] < rotz[7] then
-                -- top face is visible
-                DrawEdge(7,8)
-                DrawEdge(8,2)
-                DrawEdge(2,4)
-                DrawEdge(4,3)
-                DrawEdge(3,5)
-            else
-                -- bottom face is visible
-                DrawEdge(7,1)
-                DrawEdge(1,2)
-                DrawEdge(2,4)
-                DrawEdge(4,6)
-                DrawEdge(6,5)
-            end
-        else
-            -- left face is visible
-            DrawEdge(1,3)
-            if rotz[5] < rotz[7] then
-                -- top face is visible
-                DrawEdge(3,5)
-                DrawEdge(5,6)
-                DrawEdge(6,8)
-                DrawEdge(8,2)
-                DrawEdge(2,1)
-            else
-                -- bottom face is visible
-                DrawEdge(3,4)
-                DrawEdge(4,6)
-                DrawEdge(6,8)
-                DrawEdge(8,7)
-                DrawEdge(7,1)
-            end
-        end
-    end
-
-    ov("flood "..CELLSIZE.." "..CELLSIZE)
-
-    -- restore BORDER and LEN
-    BORDER = oldBORDER
-    LEN = oldLEN
-
-    ov("optimize "..clipname)
+    ovt{"set", 0, 0}
     ov("target")
 end
 
 --------------------------------------------------------------------------------
 
-function DrawCubeEdges()
-    if LEN > 4 then
-        -- draw anti-aliased edges around visible face(s)
-        if LEN == 5 then
-            ovt{"rgba", 150, 150, 150, 255}
-        elseif LEN == 6 then
-            ovt{"rgba", 110, 110, 110, 255}
-        elseif LEN == 7 then
-            ovt{"rgba",  80, 80, 80, 255}
-        else
-            ovt{"rgba", 60, 60, 60, 255}
-        end
-        ov("blend 1")
-        ov("lineoption width "..(1 + int(LEN / 40.0)))
-
-        if rotz[1] < rotz[2] then
-            -- draw all edges around front face
-            DrawEdge(1,3)
-            DrawEdge(3,5)
-            DrawEdge(5,7)
-            DrawEdge(7,1)
-            if rotz[1] < rotz[3] then
-                -- draw remaining 3 edges around bottom face
-                DrawEdge(1,2)
-                DrawEdge(2,8)
-                DrawEdge(8,7)
-                if rotz[1] < rotz[7] then
-                    -- draw remaining 2 edges around left face
-                    DrawEdge(3,4)
-                    DrawEdge(4,2)
-                else
-                    -- draw remaining 2 edges around right face
-                    DrawEdge(5,6)
-                    DrawEdge(6,8)
-                end
-            else
-                -- draw 3 remaining edges around top face
-                DrawEdge(3,4)
-                DrawEdge(4,6)
-                DrawEdge(6,5)
-                if rotz[1] < rotz[7] then
-                    -- draw remaining 2 edges around left face
-                    DrawEdge(4,2)
-                    DrawEdge(2,1)
-                else
-                    -- draw remaining 2 edges around right face
-                    DrawEdge(6,8)
-                    DrawEdge(8,7)
-                end
-            end
-        else
-            -- draw all edges around back face
-            DrawEdge(2,4)
-            DrawEdge(4,6)
-            DrawEdge(6,8)
-            DrawEdge(8,2)
-            if rotz[1] < rotz[3] then
-                -- draw remaining 3 edges around bottom face
-                DrawEdge(2,1)
-                DrawEdge(1,7)
-                DrawEdge(7,8)
-                if rotz[1] < rotz[7] then
-                    -- draw remaining 2 edges around left face
-                    DrawEdge(1,3)
-                    DrawEdge(3,4)
-                else
-                    -- draw remaining 2 edges around right face
-                    DrawEdge(7,5)
-                    DrawEdge(5,6)
-                end
-            else
-                -- draw 3 remaining edges around top face
-                DrawEdge(6,5)
-                DrawEdge(5,3)
-                DrawEdge(3,4)
-                if rotz[1] < rotz[7] then
-                    -- draw remaining 2 edges around left face
-                    DrawEdge(2,1)
-                    DrawEdge(1,3)
-                else
-                    -- draw remaining 2 edges around right face
-                    DrawEdge(8,7)
-                    DrawEdge(7,5)
-                end
-            end
-        end
-
-        ov("lineoption width 1")
-        ov("blend 0")
-    end
+function CreateBusyCubeColors()
+    -- cubes are white unless changed by the replace commands in EVEN_CUBE and ODD_CUBE
+    CreateCellColor("E", op.white)
+    ov("target E")
+    ov(EVEN_CUBE)
+    CreateCellColor("O", op.white)
+    ov("target O")
+    ov(ODD_CUBE)
+    ov("target")
 end
 
 --------------------------------------------------------------------------------
 
-lastHistorySize = -1
+local update_history_colors = true  -- set by UpdateHistory
 
-function CreateHistoryCells(clip, color)
-    -- only create bitmaps if cell size has changed
-    if CELLSIZE == lastHistorySize then return end
-    lastHistorySize = CELLSIZE
+function CreateHistoryColors()
+    if not update_history_colors then return end
+    update_history_colors = false
 
-    -- create translucent history cell
-    CreateTranslucentCell(clip, color)
+    CreateCellColor("h", HISTORY_COLOR)
 
     -- create alpha fading clips if required
     if fadehistory then
-        local _, _, _, _, starta = split(color)
+        local _, red, green, blue, starta = split(HISTORY_COLOR)
         local stopa = MINHISTORYALPHA
         local adjust = (starta - stopa + 1) / showhistory
-        local alpha = starta
-        ov("target "..clip)
+        local alpha = tonumber(starta)
         for i = 1, showhistory do
-            ov("target "..clip)
-            ov("copy 0 0 0 0 "..clip..i)
-            ov("target "..clip..i)
-            ovt{"rgba", 0, 0, 0, alpha}
-            ov("replace !0# 0# 0# *")
-            ov("optimize "..clip..i)
+            CreateCellColor("h"..i, "rgba "..red.." "..green.." "..blue.." "..int(alpha))
             alpha = alpha - adjust
         end
-        ov("target")
     end
-end
-
---------------------------------------------------------------------------------
-
-function CreateLayers(clip)
-    local adjust = depthrange / (maxdepth - mindepth + 1)
-    local total = 0
-    local rgb
-    ov("target "..clip)
-    ov("copy 0 0 0 0 "..clip.."1")
-    ov("target "..clip.."1")
-    ov("optimize "..clip.."1")
-    for i = 2, maxdepth do
-        total = total + adjust
-        rgb = floor(total)
-        ov("target "..clip)
-        ov("copy 0 0 0 0 "..clip..i)
-        ov("target "..clip..i)
-        ov("replace *#-"..rgb.." *#-"..rgb.." *#-"..rgb.." *#")
-        ov("optimize "..clip..i)
-    end
-    total = 0
-    for i = 1, mindepth, -1 do
-        total = total + adjust
-        rgb = floor(total)
-        ov("target "..clip)
-        ov("copy 0 0 0 0 "..clip..i)
-        ov("target "..clip..i)
-        ov("replace *#+"..rgb.." *#+"..rgb.." *#+"..rgb.." *#")
-        ov("optimize "..clip..i)
-    end
-    ov("target")
-end
-
---------------------------------------------------------------------------------
-
-local HALFCUBECLIP  -- half the wd/ht of the clip containing a live cube
-lastCubeSize = -1
-
-function CreateLiveCube()
-    -- only create bitmaps if cell size has changed
-    if CELLSIZE == lastCubeSize then return end
-    lastCubeSize = CELLSIZE
-
-    -- create a clip containing one rotated cube that will be used later
-    -- to draw all live cells (this only works because all cubes are identical
-    -- in appearance when using orthographic projection)
-
-    -- largest size of a rotated cube with edge length L is sqrt(3)*L
-    HALFCUBECLIP = round(sqrt(3) * LEN / 2.0)
-    ov("create "..(HALFCUBECLIP*2).." "..(HALFCUBECLIP*2).." L")
-    ov("target L")
-
-    local midpos = N//2
-    local cube = CreateCube(midpos, midpos, midpos)
-
-    -- create cube's projected vertices (within clip)
-    for i = 1, 8 do
-        rotx[i], roty[i], rotz[i] = TransformPoint(cube[i])
-        projectedx[i] = round( rotx[i] ) + HALFCUBECLIP
-        projectedy[i] = round( roty[i] ) + HALFCUBECLIP
-    end
-
-    -- draw up to 3 visible faces of cube, using cyclic vertex order set in CreateCube
-    CheckFaces(1,3,5,7, 2,4,6,8)    -- front or back
-    CheckFaces(1,2,8,7, 3,4,6,5)    -- bottom or top
-    CheckFaces(1,2,4,3, 7,8,6,5)    -- left or right
-
-    DrawCubeEdges()
-
-    ov("optimize L")
-
-    -- create faded versions of the clip if depth shading
-    if depthshading then
-        CreateLayers("L")
-    end
-
-    ov("target")
-end
-
---------------------------------------------------------------------------------
-
-lastSphereSize = -1
-
-function CreateLiveSphere()
-    -- only create bitmaps if cell size has changed
-    if CELLSIZE == lastSphereSize then return end
-    lastSphereSize = CELLSIZE
-
-    -- create a clip containing one sphere that will be used later
-    -- to draw all live cells
-    local diameter = CELLSIZE+1                     -- so orthogonally adjacent spheres touch
-    ov("create "..diameter.." "..diameter.." L")
-    ov("target L")
-    ov("blend 1")
-
-    local x = 0
-    local y = 0
-    local gray = 0      -- start with black outline
-    local grayinc = 127
-    local r = (diameter+1)//2
-    if r > 2 then grayinc = 127/(r-2) end
-    while true do
-        local grayrgb = floor(gray)
-        ovt{"rgba", grayrgb, grayrgb, grayrgb, 255}
-        -- draw a solid circle by setting the line width to the radius
-        ov("lineoption width "..r)
-        ov("ellipse "..x.." "..y.." "..diameter.." "..diameter)
-        diameter = diameter - 2
-        r = r - 1
-        if r < 2 then break end
-        x = x + 1
-        y = y + 1
-        if gray == 0 then gray = 128 end
-        gray = gray + grayinc
-        if gray > 255 then gray = 255 end
-    end
-
-    ov("blend 0")
-    ov("lineoption width 1")
-    ov("optimize L")
-
-    -- create faded versions of the clip if depth shading
-    if depthshading then
-        CreateLayers("L")
-    end
-
-    ov("target")
 end
 
 --------------------------------------------------------------------------------
 
 function DisplayCells(editing)
-    -- find the rotated reference cube vertex with maximum Z coordinate
-    local z1 = rotrefz[1]
-    local z2 = rotrefz[2]
-    local z3 = rotrefz[3]
-    local z4 = rotrefz[4]
-    local z5 = rotrefz[5]
-    local z6 = rotrefz[6]
-    local z7 = rotrefz[7]
-    local z8 = rotrefz[8]
-    local maxZ = max(z1,z2,z3,z4,z5,z6,z7,z8)
-
     local testcell = editing or selcount > 0 or pastecount > 0
 
     -- find the extended boundary of all live/active/selected/paste cells
@@ -1334,32 +821,6 @@ function DisplayCells(editing)
         end
     end
 
-    -- determine order to traverse x, y and z in the grid;
-    -- note that we need to draw cells from back to front
-    -- (assumes vertex order set in CreateCube)
-    local fromz, toz, stepz, fromy, toy, stepy, fromx, tox, stepx
-    if maxZ == z1 then
-        fromx, fromy, fromz = MINX, MINY, MAXZ
-    elseif maxZ == z2 then
-        fromx, fromy, fromz = MINX, MINY, MINZ
-    elseif maxZ == z3 then
-        fromx, fromy, fromz = MINX, MAXY, MAXZ
-    elseif maxZ == z4 then
-        fromx, fromy, fromz = MINX, MAXY, MINZ
-    elseif maxZ == z5 then
-        fromx, fromy, fromz = MAXX, MAXY, MAXZ
-    elseif maxZ == z6 then
-        fromx, fromy, fromz = MAXX, MAXY, MINZ
-    elseif maxZ == z7 then
-        fromx, fromy, fromz = MAXX, MINY, MAXZ
-    elseif maxZ == z8 then
-        fromx, fromy, fromz = MAXX, MINY, MINZ
-    end
-
-    if (fromx == MINX) then tox, stepx = MAXX, 1 else tox, stepx = MINX, -1 end
-    if (fromy == MINY) then toy, stepy = MAXY, 1 else toy, stepy = MINY, -1 end
-    if (fromz == MINZ) then toz, stepz = MAXZ, 1 else toz, stepz = MINZ, -1 end
-
     -- update the select, paste and active plane
     if editing then
         ovt{"setselpasact3d", selected, pastepatt, active}
@@ -1367,135 +828,9 @@ function DisplayCells(editing)
         ovt{"setselpasact3d", selected, pastepatt, {}}
     end
 
-    -- display the cells
-    ovt{"displaycells3d", fromx, tox, stepx, fromy, toy, stepy, fromz, toz, stepz, CELLSIZE, editing, toolbarht}
-end
-
---------------------------------------------------------------------------------
-
-lastBusyCubeSize = {E = -1, O = -1}
-
-function CreateBusyCube(clipname)
-    -- only create bitmaps if cell size has changed
-    if CELLSIZE == lastBusyCubeSize[clipname] then return end
-    lastBusyCubeSize[clipname] = CELLSIZE
-
-    -- create a clip containing a cube for odd/even cells
-    -- largest size of a rotated cube with edge length L is sqrt(3)*L
-    HALFCUBECLIP = round(sqrt(3) * LEN / 2.0)
-    ov("create "..(HALFCUBECLIP*2).." "..(HALFCUBECLIP*2).." "..clipname)
-    ov("target "..clipname)
-
-    local midpos = N//2
-    local cube = CreateCube(midpos, midpos, midpos)
-
-    -- create cube's projected vertices (within clip)
-    for i = 1, 8 do
-        rotx[i], roty[i], rotz[i] = TransformPoint(cube[i])
-        projectedx[i] = round( rotx[i] ) + HALFCUBECLIP
-        projectedy[i] = round( roty[i] ) + HALFCUBECLIP
-    end
-
-    -- draw up to 3 visible faces of cube, using cyclic vertex order set in CreateCube
-    CheckFaces(1,3,5,7, 2,4,6,8)    -- front or back
-    CheckFaces(1,2,8,7, 3,4,6,5)    -- bottom or top
-    CheckFaces(1,2,4,3, 7,8,6,5)    -- left or right
-
-    -- adjust grayscale colors using the replace command
-    if clipname == "E" then
-        ov(EVEN_CUBE)
-    else
-        ov(ODD_CUBE)
-    end
-
-    DrawCubeEdges()
-
-    ov("optimize "..clipname)
-
-    -- create faded versions of the clip if depth shading
-    if depthshading then
-        CreateLayers(clipname)
-    end
-
-    ov("target")
-end
-
---------------------------------------------------------------------------------
-
-lastBusySphereSize = { E = -1, O = -1 }
-
-function CreateBusySphere(clipname)
-    -- only create bitmaps if cell size has changed
-    if CELLSIZE == lastBusySphereSize[clipname] then return end
-    lastBusySphereSize[clipname] = CELLSIZE
-
-    -- create a clip containing a sphere for odd/even cells
-    local diameter = CELLSIZE+1
-    local d1 = diameter
-    ov("create "..diameter.." "..diameter.." "..clipname)
-    ov("target "..clipname)
-    ov("blend 1")
-
-    local R, G, B
-    if clipname == "E" then
-        local _, red, green, blue = split(EVEN_COLOR)
-        R = tonumber(red)
-        G = tonumber(green)
-        B = tonumber(blue)
-    else
-        local _, red, green, blue = split(ODD_COLOR)
-        R = tonumber(red)
-        G = tonumber(green)
-        B = tonumber(blue)
-    end
-
-    local x = 0
-    local y = 0
-    local inc = 3
-    if diameter < 50 then inc = 8 - diameter//10 end
-    local r = (diameter+1)//2
-    while true do
-        ovt{"rgba", R, G, B, 255}
-        -- draw a solid circle by setting the line width to the radius
-        ov("lineoption width "..r)
-        ov("ellipse "..x.." "..y.." "..diameter.." "..diameter)
-        diameter = diameter - 2
-        r = r - 1
-        if r < 2 then break end
-        x = x + 1
-        y = y + 1
-        R = R + inc
-        G = G + inc
-        B = B + inc
-        if R > 255 then R = 255 end
-        if G > 255 then G = 255 end
-        if B > 255 then B = 255 end
-    end
-
-    -- draw black outline
-    ovt{"rgba", 0, 0, 0, 255}
-    ov("lineoption width 1")
-    ov("ellipse 0 0 "..d1.." "..d1)
-    ov("blend 0")
-    ov("optimize "..clipname)
-
-    -- create faded versions of the clip if depth shading
-    if depthshading then
-        CreateLayers(clipname)
-    end
-
-    ov("target")
-end
-
---------------------------------------------------------------------------------
-
-function CreatePoint(clipname, color)
-    ov("create 1 1 "..clipname)
-    ov("target "..clipname)
-    -- set pixel to the given color
-    ov(color)
-    ovt{"set", 0, 0}
-    ov("target")
+    -- display the cells from back to front
+    ovt{"displaycells3d", MINX, MAXX, MINY, MAXY, MINZ, MAXZ,
+        CELLSIZE, BORDER, EYEFACTOR*N*CELLSIZE, editing, toolbarht}
 end
 
 --------------------------------------------------------------------------------
@@ -1694,20 +1029,14 @@ function Refresh(update)
     ov(BACK_COLOR)
     ovt{"fill"}
 
-    -- get Z coordinates of the vertices of a rotated reference cube
-    -- (for doing various depth tests)
-    for i = 1, 8 do
-        local _, _, z = TransformPoint(refcube[i])
-        rotrefz[i] = z
-    end
-
     if showaxes or showlines then DrawRearAxes() end
 
     --[[
-        All types of cell are defined as named clips and are
-        the same for Cubes, Spheres or Points.
+        The color of each type of cell is specified by the first pixel
+        in a named clip.  The displaycells3d command uses that color to
+        draw a cube, sphere or point (live cells) or a translucent cube.
         Only the clips required for the current settings need to be
-        created (algo, history, depth shading, mode, etc.).
+        created (algo, history, mode, etc.).
 
         Name    Description
         a       active plane (Draw or Select mode)
@@ -1719,15 +1048,12 @@ function Refresh(update)
         sN      selected cell not in active plane (Draw or Select mode)
 
         Moore, Face, Corner, Edge and Hexahedral algos:
-        L       live cell without depth shading
-        L1..Ln  live cell with depth shading
+        L       live cell
         LN      live cell not in active plane (Draw or Select mode)
 
         BusyBoxes algo:
-        E       live even cell without depth shading
-        O       live odd cell without depth shading
-        E1..En  live even cell with depth shading
-        O1..En  live odd cell with depth shading
+        E       live even cell
+        O       live odd cell
         EN      live even cell not in active plane (Draw or Select Mode)
         ON      live odd cell not in active plane (Draw or Select Mode)
     ]]
@@ -1736,54 +1062,51 @@ function Refresh(update)
     if popcount > 0 or pastecount > 0 or selcount > 0 or editing then
         if showhistory > HISTORYOFF then
             -- history cells will be translucent
-            CreateHistoryCells("h", HISTORY_COLOR)
+            CreateHistoryColors()
         end
         if pastecount > 0 then
             -- paste cells will be translucent
-            CreateTranslucentCell("p", PASTE_COLOR)
+            CreateCellColor("p", PASTE_COLOR)
         end
         if selcount > 0 then
             -- selected cells will be translucent
-            CreateTranslucentCell("s", SELECT_COLOR)
+            CreateCellColor("s", SELECT_COLOR)
         end
         if editing then
             -- cells in active plane will be translucent
-            CreateTranslucentCell("a", ACTIVE_COLOR)
+            CreateCellColor("a", ACTIVE_COLOR)
 
             -- live cells not in active plane will be points
             if rulestring:find("^BusyBoxes") then
-                CreatePoint("EN", EVEN_COLOR)
-                CreatePoint("ON", ODD_COLOR)
+                CreateCellColor("EN", EVEN_COLOR)
+                CreateCellColor("ON", ODD_COLOR)
             else
-                CreatePoint("LN", POINT_COLOR)
+                CreateCellColor("LN", POINT_COLOR)
             end
 
             -- selected cells not in active plane will be points
-            CreatePoint("sN", SELPT_COLOR)
+            CreateCellColor("sN", SELPT_COLOR)
 
             -- history cells not in active plane will be points
             if showhistory > HISTORYOFF then
-                CreatePoint("hN", HISTORY_COLOR)
+                CreateCellColor("hN", HISTORY_COLOR)
             end
         end
         if rulestring:find("^BusyBoxes") then
             if celltype == "cube" then
-                CreateBusyCube("E")
-                CreateBusyCube("O")
-            elseif celltype == "sphere" then
-                CreateBusySphere("E")
-                CreateBusySphere("O")
-            else -- celltype == "point"
-                CreatePoint("E", EVEN_COLOR)
-                CreatePoint("O", ODD_COLOR)
+                CreateBusyCubeColors()
+            else
+                CreateCellColor("E", EVEN_COLOR)
+                CreateCellColor("O", ODD_COLOR)
             end
         else
             if celltype == "cube" then
-                CreateLiveCube()
+                CreateCellColor("L", op.white)
             elseif celltype == "sphere" then
-                CreateLiveSphere()
-            else -- celltype == "point" then
-                CreatePoint("L", POINT_COLOR)
+                -- this is the color near the edge (the middle is white)
+                CreateCellColor("L", op.gray)
+            else -- celltype == "point"
+                CreateCellColor("L", POINT_COLOR)
             end
         end
         DisplayCells(editing)
@@ -3201,15 +2524,6 @@ end
 
 --------------------------------------------------------------------------------
 
-function SetTemporaryGridSize(newsize)
-    N = newsize
-    -- do not call ovt{"setsize3d", N} here as newsize can be > MAXN
-    MIDGRID = (N+1-(N%2))*HALFCELL
-    MIDCELL = HALFCELL-MIDGRID
-end
-
---------------------------------------------------------------------------------
-
 function SetGridSizeOnly(newsize)
     N = newsize
     ovt{"setsize3d", N}
@@ -4399,7 +3713,6 @@ function ZoomDouble()
         HALFCELL = CELLSIZE/2.0
         MIDGRID = (N+1-(N%2))*HALFCELL
         MIDCELL = HALFCELL-MIDGRID
-        LEN = CELLSIZE-BORDER*2
         CreateAxes()
         RefreshIfNotGenerating()
     end
@@ -4416,7 +3729,6 @@ function ZoomHalf()
         HALFCELL = CELLSIZE/2.0
         MIDGRID = (N+1-(N%2))*HALFCELL
         MIDCELL = HALFCELL-MIDGRID
-        LEN = CELLSIZE-BORDER*2
         CreateAxes()
         RefreshIfNotGenerating()
     end
@@ -4432,7 +3744,6 @@ function ZoomIn()
         HALFCELL = CELLSIZE/2.0
         MIDGRID = (N+1-(N%2))*HALFCELL
         MIDCELL = HALFCELL-MIDGRID
-        LEN = CELLSIZE-BORDER*2
         CreateAxes()
         RefreshIfNotGenerating()
     end
@@ -4448,7 +3759,6 @@ function ZoomOut()
         HALFCELL = CELLSIZE/2.0
         MIDGRID = (N+1-(N%2))*HALFCELL
         MIDCELL = HALFCELL-MIDGRID
-        LEN = CELLSIZE-BORDER*2
         CreateAxes()
         RefreshIfNotGenerating()
     end
@@ -4465,7 +3775,6 @@ function ZoomInPower()
         HALFCELL = CELLSIZE/2.0
         MIDGRID = (N+1-(N%2))*HALFCELL
         MIDCELL = HALFCELL-MIDGRID
-        LEN = CELLSIZE-BORDER*2
         CreateAxes()
         RefreshIfNotGenerating()
     end
@@ -4482,7 +3791,6 @@ function ZoomOutPower()
         HALFCELL = CELLSIZE/2.0
         MIDGRID = (N+1-(N%2))*HALFCELL
         MIDCELL = HALFCELL-MIDGRID
-        LEN = CELLSIZE-BORDER*2
         CreateAxes()
         RefreshIfNotGenerating()
     end
@@ -4613,18 +3921,15 @@ end
 
 --------------------------------------------------------------------------------
 
-local function GetMidPoint(x, y, z)
-    -- return mid point of cell at given grid position
-    x = x * CELLSIZE + MIDCELL
-    y = y * CELLSIZE + MIDCELL
-    z = z * CELLSIZE + MIDCELL
-    -- transform point
-    local newx = (x*xixo + y*xiyo + z*xizo)
-    local newy = (x*yixo + y*yiyo + z*yizo)
-    -- use orthographic projection
-    x = round(newx) + midx
-    y = round(newy) + midy
-    return x, y
+local function NearMidPoint(mousex, mousey, x, y, z)
+    -- return true if given mouse position is close to the projected
+    -- mid point of the cell at the given grid position
+    local px, py, scale = ProjectPoint(x * CELLSIZE + MIDCELL,
+                                       y * CELLSIZE + MIDCELL,
+                                       z * CELLSIZE + MIDCELL)
+    local halfcell = HALFCELL * scale
+    return abs(px - mousex) < halfcell and
+           abs(py - mousey) < halfcell
 end
 
 --------------------------------------------------------------------------------
@@ -4646,21 +3951,23 @@ function FitGrid(display)
         HALFCELL = CELLSIZE/2.0
         MIDGRID = (N+1-(N%2))*HALFCELL
         MIDCELL = HALFCELL-MIDGRID
-        LEN = CELLSIZE-BORDER*2
         CreateAxes()
         if CELLSIZE == MINSIZE then break end
-        local x1, y1 = GetMidPoint(0,     0,   0)
-        local x2, y2 = GetMidPoint(0,     0, N-1)
-        local x3, y3 = GetMidPoint(0,   N-1,   0)
-        local x4, y4 = GetMidPoint(N-1,   0,   0)
-        local x5, y5 = GetMidPoint(0,   N-1, N-1)
-        local x6, y6 = GetMidPoint(N-1, N-1,   0)
-        local x7, y7 = GetMidPoint(N-1,   0, N-1)
-        local x8, y8 = GetMidPoint(N-1, N-1, N-1)
-        local xmin = min(x1,x2,x3,x4,x5,x6,x7,x8) - CELLSIZE
-        local xmax = max(x1,x2,x3,x4,x5,x6,x7,x8) + CELLSIZE
-        local ymin = min(y1,y2,y3,y4,y5,y6,y7,y8) - CELLSIZE
-        local ymax = max(y1,y2,y3,y4,y5,y6,y7,y8) + CELLSIZE
+        -- project the grid's corners
+        local lo = -MIDGRID
+        local hi = lo + N*CELLSIZE
+        local x1, y1 = ProjectPoint(lo, lo, lo)
+        local x2, y2 = ProjectPoint(lo, lo, hi)
+        local x3, y3 = ProjectPoint(lo, hi, lo)
+        local x4, y4 = ProjectPoint(hi, lo, lo)
+        local x5, y5 = ProjectPoint(lo, hi, hi)
+        local x6, y6 = ProjectPoint(hi, hi, lo)
+        local x7, y7 = ProjectPoint(hi, lo, hi)
+        local x8, y8 = ProjectPoint(hi, hi, hi)
+        local xmin = min(x1,x2,x3,x4,x5,x6,x7,x8) - HALFCELL
+        local xmax = max(x1,x2,x3,x4,x5,x6,x7,x8) + HALFCELL
+        local ymin = min(y1,y2,y3,y4,y5,y6,y7,y8) - HALFCELL
+        local ymax = max(y1,y2,y3,y4,y5,y6,y7,y8) + HALFCELL
     until Visible(xmin,ymin) and Visible(xmin,ymax) and
           Visible(xmax,ymin) and Visible(xmax,ymax)
     ZOOMSIZE = CELLSIZE
@@ -5367,7 +4674,7 @@ Show a dialog box that lets you change the current <a href="#rules">rule</a>.
 <dd>
 Restore the scale and rotation used when 3D.lua started up.
 Note that if you hit the up arrow 4 times and the right arrow 4 times
-then you'll see a single XY face parallel with the screen.
+then the XY faces will be parallel with the screen.
 </dd>
 
 <a name="fit"></a><p><dt><b>Fit Grid</b></dt>
@@ -6283,7 +5590,6 @@ function CycleCellType()
         celltype = "cube"
     end
     SetCellTypeOnly(celltype)
-    ViewChanged(false)
     RefreshIfNotGenerating()
 end
 
@@ -6291,7 +5597,6 @@ end
 
 function SetCellType(newtype)
     SetCellTypeOnly(newtype)
-    ViewChanged(false)
     RefreshIfNotGenerating()
 end
 
@@ -6314,7 +5619,6 @@ end
 function ToggleDepthShading()
     depthshading = not depthshading
     InitDepthShading()
-    ViewChanged(false)
     RefreshIfNotGenerating()
 end
 
@@ -6322,7 +5626,7 @@ end
 
 function UpdateHistory()
     ovt{"sethistory3d", showhistory, fadehistory}
-    ViewChanged(false)
+    update_history_colors = true
 end
 
 --------------------------------------------------------------------------------
@@ -6396,268 +5700,133 @@ end
 
 --------------------------------------------------------------------------------
 
---[[ no longer used, but might come in handy
+-- With perspective projection it's best to do hit testing by casting a ray from
+-- the eye through the mouse position and into the (unrotated) grid.  Any point on
+-- the ray is eye + t*dir, where t is 0 at the eye and 1 at the projection plane.
 
-local function PointInPolygon(x, y, vertices)
-    -- return true if the given mouse position is inside the given polygon
-    -- (see https://stackoverflow.com/questions/31730923/check-if-point-lies-in-polygon-lua)
-    local inside = false
-    local n = #vertices
-    local j = n
-    for i = 1, n do
-        local pix = projectedx[ vertices[i] ]
-        local piy = projectedy[ vertices[i] ]
-        local pjx = projectedx[ vertices[j] ]
-        local pjy = projectedy[ vertices[j] ]
-        if (piy < y and pjy >= y) or
-           (pjy < y and piy >= y) then
-            if pix + (y - piy) / (pjy - piy) * (pjx - pix) < x then
-                inside = not inside
+local function GetMouseRay(mousex, mousey)
+    -- return the ray's starting point and direction as two {x,y,z} arrays
+    local eyex, eyey, eyez = GetEyePosition()
+    -- apply the inverse rotation to the mouse's position in the projection plane
+    local x = mousex - midx
+    local y = mousey - midy
+    return { eyex, eyey, eyez },
+           { x*xixo + y*yixo - eyex,
+             x*xiyo + y*yiyo - eyey,
+             x*xizo + y*yizo - eyez }
+end
+
+--------------------------------------------------------------------------------
+
+local lowface  = { "L", "U", "B" }  -- left, underneath (ie. bottom), back
+local highface = { "R", "T", "F" }  -- right, top, front
+
+local function FindFace(mousex, mousey, mincell, maxcell)
+    -- if the given mouse position is inside the box enclosing the given range of
+    -- cells then return the clicked face (F/B/R/L/T/U) and the grid position (as an
+    -- {x,y,z} array) of the cell in that face, otherwise return an empty string
+    local eye, dir = GetMouseRay(mousex, mousey)
+
+    -- find where the ray enters and leaves the box
+    local enter, leave = -math.huge, math.huge
+    local axis, face
+    for i = 1, 3 do
+        local low  = mincell[i] * CELLSIZE - MIDGRID
+        local high = (maxcell[i] + 1) * CELLSIZE - MIDGRID
+        if abs(dir[i]) < 1e-9 then
+            -- ray is parallel to these faces
+            if eye[i] < low or eye[i] > high then return "" end
+        else
+            local t1 = (low - eye[i]) / dir[i]
+            local t2 = (high - eye[i]) / dir[i]
+            local nearest = lowface[i]
+            if t1 > t2 then
+                t1, t2 = t2, t1
+                nearest = highface[i]
             end
+            if t1 > enter then
+                enter = t1
+                axis = i
+                face = nearest
+            end
+            if t2 < leave then leave = t2 end
         end
-        j = i
     end
-    return inside
-end
+    if enter > leave or enter <= 0 then return "" end
 
---]]
-
---------------------------------------------------------------------------------
-
-local function PointInTriangle(x, y, A, B, C)
-    -- return true if x,y is inside the given triangle
-    -- (see https://stackoverflow.com/questions/2049582/how-to-determine-if-a-point-is-in-a-2d-triangle)
-    local ax, ay = projectedx[A], projectedy[A]
-    local bx, by = projectedx[B], projectedy[B]
-    local cx, cy = projectedx[C], projectedy[C]
-    local as_x = x - ax
-    local as_y = y - ay
-    local s_ab = (bx-ax)*as_y - (by-ay)*as_x >= 0
-    if (cx-ax)*as_y - (cy-ay)*as_x > 0 == s_ab then return false end
-    if (cx-bx)*(y-by) - (cy-by)*(x-bx) > 0 ~= s_ab then return false end
-    return true
-end
-
---------------------------------------------------------------------------------
-
-local function PointInFace(x, y, P, Q, R, S)
-    -- return true if x,y is inside the given face (a parallelogram)
-    return PointInTriangle(x, y, P, Q, R) or PointInTriangle(x, y, R, S, P)
-end
-
---------------------------------------------------------------------------------
-
-local function IntersectionPoint(x1,y1, x2,y2, x3,y3, x4,y4)
-    -- return the intersection point of 2 line segments
-    -- (see http://paulbourke.net/geometry/pointlineplane/pdb.c)
-    local denom  = (y4-y3) * (x2-x1) - (x4-x3) * (y2-y1)
-    local numera = (x4-x3) * (y1-y3) - (y4-y3) * (x1-x3)
-    local numerb = (x2-x1) * (y1-y3) - (y2-y1) * (x1-x3)
-
-    -- check if the lines are coincident
-    if abs(numera) < 0.0001 and abs(numerb) < 0.0001 and abs(denom) < 0.0001 then
-        return (x1 + x2) / 2, (y1 + y2) / 2
-    end
-
-    local mua = numera / denom
-    return x1 + mua * (x2 - x1), y1 + mua * (y2 - y1)
-end
-
---------------------------------------------------------------------------------
-
-local function FindActiveCell(x, y, face)
-    -- return cell coordinates of the active cell containing x,y
-    -- which is somewhere inside the given face
-    local mid = N//2
-    local shift = N*CELLSIZE
-    local hcells = N
-    local vcells = N
-    local xoffset = 0
-    local yoffset = 0
-    local zoffset = 0
-    local Pv, Qv, Sv
-    local Px, Py, Qx, Qy, Sx, Sy
-    local Ix, Iy, Jx, Jy
-    local x1, y1, x2, y2
-    local A, B, a, b
-    local cx, cy, cz
-
-    local function CalculateAaBb()
-        -- to find which cell contains x,y we need to calculate lengths A,a,B,b:
-        -- (in this diagram hcells is 5 and vcells is 3, but for the given face
-        -- the values are either 1 or N because the active plane is 1 cell thick)
-        --
-        --           S ___________________________________
-        --            /      /      /      /      /      /
-        --           /      /      /      /      /      /
-        --          /______/______/______/______/______/
-        --       J /------/------/------/-*x,y /      /
-        --     /  /      /      /      / /    /      /
-        --    /  /______/______/______/_/____/______/
-        --   B //      /      /      / /    /      /
-        --  / b/      /      /      / /    /      /
-        -- / //______/______/______/_/____/______/
-        --   P --a---                I           Q
-        --     ---------A------------
-        --
-        Px, Py = projectedx[Pv], projectedy[Pv]
-        Qx, Qy = projectedx[Qv], projectedy[Qv]
-        Sx, Sy = projectedx[Sv], projectedy[Sv]
-
-        -- find intersection point of PQ and line containing x,y parallel to PS
-        -- (we must ensure x1,y1 and x2,y2 are outside the face's edges)
-        x1 = x - (Sx - Px) * shift
-        y1 = y - (Sy - Py) * shift
-        x2 = x + (Sx - Px) * shift
-        y2 = y + (Sy - Py) * shift
-        Ix, Iy = IntersectionPoint(Px, Py, Qx, Qy, x1, y1, x2, y2)
-
-        -- find intersection point of PS and line containing x,y parallel to PQ
-        -- (we must ensure x1,y1 and x2,y2 are outside the face's edges)
-        x1 = x - (Qx - Px) * shift
-        y1 = y - (Qy - Py) * shift
-        x2 = x + (Qx - Px) * shift
-        y2 = y + (Qy - Py) * shift
-        Jx, Jy = IntersectionPoint(Px, Py, Sx, Sy, x1, y1, x2, y2)
-
-        A = sqrt( (Ix-Px)^2 + (Iy-Py)^2 )
-        B = sqrt( (Jx-Px)^2 + (Jy-Py)^2 )
-        a = sqrt( (Qx-Px)^2 + (Qy-Py)^2 ) / hcells
-        b = sqrt( (Sx-Px)^2 + (Sy-Py)^2 ) / vcells
-    end
-
-    if activeplane == "XY" then
-        -- F and B faces have N*N cells, the other faces (TULR) have N cells;
-        -- we only need to use 3 vertices in each face, but they have to be
-        -- chosen carefully so that the vectors PQ and PS span the parallelogram
-        if face == "F" then
-            Pv, Qv, Sv = 1, 7, 3    -- front vertices of active plane
-        elseif face == "B" then
-            Pv, Qv, Sv = 2, 8, 4    -- back vertices
-        elseif face == "T" then
-            Pv, Qv, Sv = 3, 5, 4    -- top vertices
-            vcells = 1
-            yoffset = N-1
-        elseif face == "U" then
-            Pv, Qv, Sv = 1, 7, 2    -- underneath (ie. bottom) vertices
-            vcells = 1
-        elseif face == "L" then
-            Pv, Qv, Sv = 1, 2, 3    -- left vertices
-            hcells = 1
-        elseif face == "R" then
-            Pv, Qv, Sv = 7, 8, 5    -- right vertices
-            hcells = 1
-            xoffset = N-1
+    -- find which cell contains the point where the ray enters the box
+    local cell = {}
+    for i = 1, 3 do
+        if i == axis then
+            -- avoid any rounding problem
+            cell[i] = face == lowface[i] and mincell[i] or maxcell[i]
+        else
+            local pos = floor((eye[i] + enter * dir[i] + MIDGRID) / CELLSIZE)
+            cell[i] = max(mincell[i], min(maxcell[i], pos))
         end
-        CalculateAaBb()
-        cx = floor(A / a) + xoffset; if cx >= N then cx = N-1 end
-        cy = floor(B / b) + yoffset; if cy >= N then cy = N-1 end
-        cx = cx - mid
-        cy = cy - mid
-        cz = activepos
-
-    elseif activeplane == "YZ" then
-        -- L and R faces have N*N cells, the other faces (TUFB) have N cells
-        if face == "L" then
-            Pv, Qv, Sv = 2, 1, 4    -- left vertices
-        elseif face == "R" then
-            Pv, Qv, Sv = 8, 7, 6    -- right vertices
-        elseif face == "T" then
-            Pv, Qv, Sv = 6, 5, 4    -- top vertices
-            vcells = 1
-            yoffset = N-1
-        elseif face == "U" then
-            Pv, Qv, Sv = 8, 7, 2    -- underneath (ie. bottom) vertices
-            vcells = 1
-        elseif face == "F" then
-            Pv, Qv, Sv = 1, 7, 3    -- front vertices
-            hcells = 1
-            zoffset = N-1
-        elseif face == "B" then
-            Pv, Qv, Sv = 2, 8, 4    -- back vertices
-            hcells = 1
-        end
-        CalculateAaBb()
-        cy = floor(B / b) + yoffset; if cy >= N then cy = N-1 end
-        cz = floor(A / a) + zoffset; if cz >= N then cz = N-1 end
-        cy = cy - mid
-        cz = cz - mid
-        cx = activepos
-
-    else -- activeplane == "XZ"
-        -- T and U faces have N*N cells, the other faces (FBLR) have N cells
-        if face == "T" then
-            Pv, Qv, Sv = 4, 6, 3    -- top vertices
-        elseif face == "U" then
-            Pv, Qv, Sv = 2, 8, 1    -- underneath (ie. bottom) vertices
-        elseif face == "F" then
-            Pv, Qv, Sv = 1, 7, 3    -- front vertices
-            vcells = 1
-            zoffset = N-1
-        elseif face == "B" then
-            Pv, Qv, Sv = 4, 6, 2    -- back vertices
-            vcells = 1
-        elseif face == "L" then
-            Pv, Qv, Sv = 4, 2, 3    -- left vertices
-            hcells = 1
-        elseif face == "R" then
-            Pv, Qv, Sv = 6, 8, 5    -- right vertices
-            hcells = 1
-            xoffset = N-1
-        end
-        CalculateAaBb()
-        cx = floor(A / a) + xoffset; if cx >= N then cx = N-1 end
-        cz = floor(B / b) + zoffset; if cz >= N then cz = N-1 end
-        cx = cx - mid
-        cz = cz - mid
-        cy = activepos
     end
-
-    -- return user coordinates (displayed later by Refresh)
-    return cx, cy, cz
+    return face, cell
 end
 
 --------------------------------------------------------------------------------
 
-function FindFace(mousex, mousey, box)
-    -- create given box's rotated and projected vertices
-    for i = 1, 8 do
-        rotx[i], roty[i], rotz[i] = TransformPoint(box[i])
-        projectedx[i] = round( rotx[i] ) + midx
-        projectedy[i] = round( roty[i] ) + midy
-    end
+local function FindCellInPlane(mousex, mousey, axis, planepos)
+    -- find where the given mouse position is in the plane perpendicular to the
+    -- given axis (1/2/3 = x/y/z) and return the grid position as an {x,y,z} array,
+    -- or return nil if the position is too far outside the grid;
+    -- note that planepos is a distance in cells from the edge of the grid
+    -- (so it doesn't depend on the current scale)
+    local eye, dir = GetMouseRay(mousex, mousey)
+    if abs(dir[axis]) < 1e-9 then return nil end
+    local t = (planepos * CELLSIZE - MIDGRID - eye[axis]) / dir[axis]
+    if t <= 0 then return nil end   -- plane is behind the eye
 
-    -- find which face of given box contains mousex,mousey (if any);
-    -- note that up to 3 faces (all parallelograms) are visible
-    local face = ""
-    if rotz[1] < rotz[2] then
-        -- front face is visible
-        if PointInFace(mousex, mousey, 1,3,5,7) then face = "F" end
+    local cell = {}
+    for i = 1, 3 do
+        if i == axis then
+            cell[i] = floor(planepos)
+        else
+            cell[i] = floor((eye[i] + t * dir[i] + MIDGRID) / CELLSIZE)
+            if cell[i] < -N or cell[i] >= 2*N then return nil end
+        end
+    end
+    return cell
+end
+
+--------------------------------------------------------------------------------
+
+local function GetDragDistance(mousex, mousey, prevx, prevy, axis, planepos)
+    -- return the number of cells moved in the x, y and z directions when the mouse
+    -- is dragged within the plane perpendicular to the given axis
+    local oldcell = FindCellInPlane(prevx, prevy, axis, planepos)
+    local newcell = FindCellInPlane(mousex, mousey, axis, planepos)
+    if oldcell and newcell then
+        return newcell[1] - oldcell[1], newcell[2] - oldcell[2], newcell[3] - oldcell[3]
     else
-        -- back face is visible
-        if PointInFace(mousex, mousey, 8,6,4,2) then face = "B" end
+        return 0, 0, 0
     end
-    if #face == 0 then
-        -- not in front/back face, so try right and left
-        if rotz[5] < rotz[3] then
-            -- right face is visible
-            if PointInFace(mousex, mousey, 5,6,8,7) then face = "R" end
-        else
-            -- left face is visible
-            if PointInFace(mousex, mousey, 1,2,4,3) then face = "L" end
-        end
+end
+
+--------------------------------------------------------------------------------
+
+local function GetFacePlane(face, mincell, maxcell)
+    -- return the axis and position (see FindCellInPlane) of the plane containing
+    -- the given face of the box enclosing the given range of cells
+    for i = 1, 3 do
+        if face == lowface[i]  then return i, mincell[i] end
+        if face == highface[i] then return i, maxcell[i] + 1 end
     end
-    if #face == 0 then
-        -- not in front/back/right/left so try top and bottom
-        if rotz[5] < rotz[7] then
-            -- top face is visible
-            if PointInFace(mousex, mousey, 5,3,4,6) then face = "T" end
-        else
-            -- bottom face is visible (use U for underneath; B is for back)
-            if PointInFace(mousex, mousey, 1,7,8,2) then face = "U" end
-        end
-    end
-    return face     -- empty/F/B/R/L/T/U
+end
+
+--------------------------------------------------------------------------------
+
+local function FindActiveCell(mousex, mousey)
+    -- if the given mouse position is inside the active plane then return
+    -- the clicked face and the grid position of the active cell,
+    -- otherwise return an empty string
+    return FindFace(mousex, mousey,
+                    {minactivex, minactivey, minactivez},
+                    {maxactivex, maxactivey, maxactivez})
 end
 
 --------------------------------------------------------------------------------
@@ -6666,32 +5835,11 @@ local function InsideActiveCell(mousex, mousey)
     -- if the given mouse position is inside the active plane then
     -- return a string containing the cell coords in the format "x,y,z"
     -- otherwise return an empty string
-
-    -- create a box enclosing all active cells using same vertex order as CreateCube
-    local x = minactivex * CELLSIZE - MIDGRID
-    local y = minactivey * CELLSIZE - MIDGRID
-    local z = minactivez * CELLSIZE - MIDGRID
-    local xlen = (maxactivex - minactivex + 1) * CELLSIZE
-    local ylen = (maxactivey - minactivey + 1) * CELLSIZE
-    local zlen = (maxactivez - minactivez + 1) * CELLSIZE
-    local activebox = {
-        {x     , y     , z+zlen},     -- v1
-        {x     , y     , z     },     -- v2
-        {x     , y+ylen, z+zlen},     -- v3
-        {x     , y+ylen, z     },     -- v4
-        {x+xlen, y+ylen, z+zlen},     -- v5
-        {x+xlen, y+ylen, z     },     -- v6
-        {x+xlen, y     , z+zlen},     -- v7
-        {x+xlen, y     , z     }      -- v8
-    }
-
-    -- test if mousex,mousey is inside a visible face of activebox
-    local face = FindFace(mousex, mousey, activebox)
-
+    local face, cell = FindActiveCell(mousex, mousey)
     if #face > 0 then
-        -- determine which active cell contains mousex,mousey
-        local cx, cy, cz = FindActiveCell(mousex, mousey, face)
-        return cx..","..cy..","..cz
+        -- return user coordinates (displayed later by Refresh)
+        local mid = N//2
+        return (cell[1]-mid)..","..(cell[2]-mid)..","..(cell[3]-mid)
     else
         return ""
     end
@@ -6900,28 +6048,12 @@ function StartDraggingPaste(mousex, mousey)
     -- test if mouse click is in a paste cell
     local NN = N*N
     for k,_ in pairs(pastepatt) do
-        local px, py = GetMidPoint(k%N, (k//N)%N, k//NN)
-        if abs(px - mousex) < HALFCELL and
-           abs(py - mousey) < HALFCELL then
-            -- create a box enclosing all paste cells using same vertex order as CreateCube
-            local x = minpastex * CELLSIZE - MIDGRID
-            local y = minpastey * CELLSIZE - MIDGRID
-            local z = minpastez * CELLSIZE - MIDGRID
-            local xlen = (maxpastex - minpastex + 1) * CELLSIZE
-            local ylen = (maxpastey - minpastey + 1) * CELLSIZE
-            local zlen = (maxpastez - minpastez + 1) * CELLSIZE
-            local pastebox = {
-                {x     , y     , z+zlen},     -- v1
-                {x     , y     , z     },     -- v2
-                {x     , y+ylen, z+zlen},     -- v3
-                {x     , y+ylen, z     },     -- v4
-                {x+xlen, y+ylen, z+zlen},     -- v5
-                {x+xlen, y+ylen, z     },     -- v6
-                {x+xlen, y     , z+zlen},     -- v7
-                {x+xlen, y     , z     }      -- v8
-            }
+        if NearMidPoint(mousex, mousey, k%N, (k//N)%N, k//NN) then
             -- return the face containing mousex,mousey
-            return FindFace(mousex, mousey, pastebox)
+            local face = FindFace(mousex, mousey,
+                                  {minpastex, minpastey, minpastez},
+                                  {maxpastex, maxpastey, maxpastez})
+            return face
         end
     end
     return ""
@@ -6963,43 +6095,12 @@ end
 --------------------------------------------------------------------------------
 
 function DragPaste(mousex, mousey, prevx, prevy, face)
-    -- create a large temporary active plane parallel to given face
-    local oldN = N
-    local oldplane = activeplane
-    local oldpos = activepos
-    SetTemporaryGridSize(N*3)
-    if face == "F" or face == "B" then
-        -- mouse in front/back face
-        SetActivePlane("XY", 0)
-    elseif face == "T" or face == "U" then
-        -- mouse in top/bottom face
-        SetActivePlane("XZ", 0)
-    else
-        -- mouse in left/right face
-        SetActivePlane("YZ", 0)
+    -- calculate how many cells the mouse has moved within the plane containing the clicked face
+    local axis, planepos = GetFacePlane(face, {minpastex, minpastey, minpastez}, {maxpastex, maxpastey, maxpastez})
+    local deltax, deltay, deltaz = GetDragDistance(mousex, mousey, prevx, prevy, axis, planepos)
+    if deltax ~= 0 or deltay ~= 0 or deltaz ~= 0 then
+        MovePastePattern(deltax, deltay, deltaz)
     end
-
-    -- find the cell locations of mousex,mousey and prevx,prevy in the temporary plane
-    local oldcell = InsideActiveCell(prevx, prevy)
-    local newcell = InsideActiveCell(mousex, mousey)
-
-    -- restore the original active plane
-    SetTemporaryGridSize(oldN)
-    SetActivePlane(oldplane, oldpos)
-
-    -- check if mouse stayed in same cell, or moved outside temporary plane
-    if oldcell == newcell or #oldcell == 0 or #newcell == 0 then
-        return
-    end
-
-    -- calculate how many cells the mouse has moved
-    local oldx, oldy, oldz = split(oldcell,",")
-    local newx, newy, newz = split(newcell,",")
-    local deltax = tonumber(newx) - tonumber(oldx)
-    local deltay = tonumber(newy) - tonumber(oldy)
-    local deltaz = tonumber(newz) - tonumber(oldz)
-
-    MovePastePattern(deltax, deltay, deltaz)
 end
 
 --------------------------------------------------------------------------------
@@ -7013,27 +6114,10 @@ function StartDraggingSelection(mousex, mousey)
     MinimizeSelectionBoundary()
     local NN = N*N
     for k,_ in pairs(selected) do
-        local px, py = GetMidPoint(k%N, (k//N)%N, k//NN)
-        if abs(px - mousex) < HALFCELL and
-           abs(py - mousey) < HALFCELL then
-            -- create a box enclosing all selected cells using same vertex order as CreateCube
-            local x = minselx * CELLSIZE - MIDGRID
-            local y = minsely * CELLSIZE - MIDGRID
-            local z = minselz * CELLSIZE - MIDGRID
-            local xlen = (maxselx - minselx + 1) * CELLSIZE
-            local ylen = (maxsely - minsely + 1) * CELLSIZE
-            local zlen = (maxselz - minselz + 1) * CELLSIZE
-            local selbox = {
-                {x     , y     , z+zlen},     -- v1
-                {x     , y     , z     },     -- v2
-                {x     , y+ylen, z+zlen},     -- v3
-                {x     , y+ylen, z     },     -- v4
-                {x+xlen, y+ylen, z+zlen},     -- v5
-                {x+xlen, y+ylen, z     },     -- v6
-                {x+xlen, y     , z+zlen},     -- v7
-                {x+xlen, y     , z     }      -- v8
-            }
-            local face = FindFace(mousex, mousey, selbox)
+        if NearMidPoint(mousex, mousey, k%N, (k//N)%N, k//NN) then
+            local face = FindFace(mousex, mousey,
+                                  {minselx, minsely, minselz},
+                                  {maxselx, maxsely, maxselz})
             if #face > 0 then
                 -- initialize save_cells, selxyz and livexyz for use in MoveSelection
                 save_cells = {}
@@ -7183,43 +6267,12 @@ end
 --------------------------------------------------------------------------------
 
 function DragSelection(mousex, mousey, prevx, prevy, face)
-    -- create a large temporary active plane parallel to given face
-    local oldN = N
-    local oldplane = activeplane
-    local oldpos = activepos
-    SetTemporaryGridSize(N*3)
-    if face == "F" or face == "B" then
-        -- mouse in front/back face
-        SetActivePlane("XY", 0)
-    elseif face == "T" or face == "U" then
-        -- mouse in top/bottom face
-        SetActivePlane("XZ", 0)
-    else
-        -- mouse in left/right face
-        SetActivePlane("YZ", 0)
+    -- calculate how many cells the mouse has moved within the plane containing the clicked face
+    local axis, planepos = GetFacePlane(face, {minselx, minsely, minselz}, {maxselx, maxsely, maxselz})
+    local deltax, deltay, deltaz = GetDragDistance(mousex, mousey, prevx, prevy, axis, planepos)
+    if deltax ~= 0 or deltay ~= 0 or deltaz ~= 0 then
+        MoveSelection(deltax, deltay, deltaz)
     end
-
-    -- find the cell locations of mousex,mousey and prevx,prevy in the temporary plane
-    local oldcell = InsideActiveCell(prevx, prevy)
-    local newcell = InsideActiveCell(mousex, mousey)
-
-    -- restore the original active plane
-    SetTemporaryGridSize(oldN)
-    SetActivePlane(oldplane, oldpos)
-
-    -- check if mouse stayed in same cell, or moved outside temporary plane
-    if oldcell == newcell or #oldcell == 0 or #newcell == 0 then
-        return
-    end
-
-    -- calculate how many cells the mouse has moved
-    local oldx, oldy, oldz = split(oldcell,",")
-    local newx, newy, newz = split(newcell,",")
-    local deltax = tonumber(newx) - tonumber(oldx)
-    local deltay = tonumber(newy) - tonumber(oldy)
-    local deltaz = tonumber(newz) - tonumber(oldz)
-
-    MoveSelection(deltax, deltay, deltaz)
 end
 
 --------------------------------------------------------------------------------
@@ -7232,12 +6285,32 @@ end
 
 --------------------------------------------------------------------------------
 
+-- these are set in StartDraggingPlane and used in DragActivePlane
+local dragaxis, dragpos
+
 function StartDraggingPlane(mousex, mousey)
     local oldcell = activecell
     activecell = InsideActiveCell(mousex, mousey)
     if activecell ~= oldcell then Refresh() end
     if #activecell > 0 then
         RememberCurrentState()
+
+        -- The active plane can only move along the axis perpendicular to it, so the
+        -- mouse needs to be tracked in a plane that contains that axis.  There are two
+        -- choices so use the one that is most face-on, and make sure it goes through
+        -- the middle of the clicked cell.
+        local _, cell = FindActiveCell(mousex, mousey)
+        local _, dir = GetMouseRay(mousex, mousey)
+        local a, b
+        if activeplane == "XY" then
+            a, b = 1, 2
+        elseif activeplane == "YZ" then
+            a, b = 2, 3
+        else -- activeplane == "XZ"
+            a, b = 1, 3
+        end
+        dragaxis = abs(dir[a]) >= abs(dir[b]) and a or b
+        dragpos = cell[dragaxis] + 0.5
         return true
     else
         return false
@@ -7247,85 +6320,11 @@ end
 --------------------------------------------------------------------------------
 
 function DragActivePlane(mousex, mousey, prevx, prevy)
-    -- create a box enclosing all active cells using same vertex order as CreateCube
-    local x = minactivex * CELLSIZE - MIDGRID
-    local y = minactivey * CELLSIZE - MIDGRID
-    local z = minactivez * CELLSIZE - MIDGRID
-    local xlen = (maxactivex - minactivex + 1) * CELLSIZE
-    local ylen = (maxactivey - minactivey + 1) * CELLSIZE
-    local zlen = (maxactivez - minactivez + 1) * CELLSIZE
-    local activebox = {
-        {x     , y     , z+zlen},     -- v1
-        {x     , y     , z     },     -- v2
-        {x     , y+ylen, z+zlen},     -- v3
-        {x     , y+ylen, z     },     -- v4
-        {x+xlen, y+ylen, z+zlen},     -- v5
-        {x+xlen, y+ylen, z     },     -- v6
-        {x+xlen, y     , z+zlen},     -- v7
-        {x+xlen, y     , z     }      -- v8
-    }
-
-    -- create activebox's rotated vertices
-    for i = 1, 8 do
-        rotx[i], roty[i], rotz[i] = TransformPoint(activebox[i])
-    end
-
-    -- create a temporary active plane perpendicular to the nearest thin face
-    -- and 3 times larger (to ensure all of the real active plane is enclosed)
-    local oldN = N
-    local oldplane = activeplane
-    local oldpos = activepos
-    SetTemporaryGridSize(N*3)
-    if activeplane == "XY" then
-        if (rotz[5] <= rotz[1] and rotz[5] <= rotz[3] and rotz[7] <= rotz[3]) or
-           (rotz[4] <= rotz[8] and rotz[4] <= rotz[6] and rotz[2] <= rotz[6]) then
-            -- right/left face is nearest
-            SetActivePlane("YZ", 0)
-        else
-            -- top/bottom face is nearest
-            SetActivePlane("XZ", 0)
-        end
-    elseif activeplane == "YZ" then
-        if (rotz[5] <= rotz[8] and rotz[5] <= rotz[6] and rotz[7] <= rotz[6]) or
-           (rotz[4] <= rotz[1] and rotz[4] <= rotz[3] and rotz[2] <= rotz[3]) then
-            -- front/back face is nearest
-            SetActivePlane("XY", 0)
-        else
-            -- top/bottom face is nearest
-            SetActivePlane("XZ", 0)
-        end
-    else -- activeplane == "XZ"
-        if (rotz[5] <= rotz[4] and rotz[5] <= rotz[6] and rotz[3] <= rotz[6]) or
-           (rotz[4] <= rotz[5] and rotz[4] <= rotz[3] and rotz[6] <= rotz[3]) then
-            -- front/back face is nearest
-            SetActivePlane("XY", 0)
-        else
-            -- left/right face is nearest
-            SetActivePlane("YZ", 0)
-        end
-    end
-
-    -- find the cell locations of mousex,mousey and prevx,prevy in the temporary plane
-    local oldcell = InsideActiveCell(prevx, prevy)
-    local newcell = InsideActiveCell(mousex, mousey)
-
-    -- restore the original active plane
-    SetTemporaryGridSize(oldN)
-    SetActivePlane(oldplane, oldpos)
-
-    -- check if mouse stayed in same cell, or moved outside temporary plane
-    if oldcell == newcell or #oldcell == 0 or #newcell == 0 then
-        return
-    end
-
     -- calculate how many cells the mouse has moved
-    local oldx, oldy, oldz = split(oldcell,",")
-    local newx, newy, newz = split(newcell,",")
-    local deltax = tonumber(newx) - tonumber(oldx)
-    local deltay = tonumber(newy) - tonumber(oldy)
-    local deltaz = tonumber(newz) - tonumber(oldz)
+    local deltax, deltay, deltaz = GetDragDistance(mousex, mousey, prevx, prevy, dragaxis, dragpos)
 
     -- move the active plane by the appropriate delta but don't call Refresh yet
+    local oldpos = activepos
     if activeplane == "XY" then
         MoveActivePlane(activepos + deltaz, false)
     elseif activeplane == "YZ" then
@@ -7334,8 +6333,9 @@ function DragActivePlane(mousex, mousey, prevx, prevy)
         MoveActivePlane(activepos + deltay, false)
     end
 
+    local oldcell = activecell
     activecell = InsideActiveCell(mousex, mousey)
-    Refresh()
+    if activepos ~= oldpos or activecell ~= oldcell then Refresh() end
 end
 
 --------------------------------------------------------------------------------
@@ -7507,9 +6507,7 @@ function EraseLiveCells(mousex, mousey, firstcall)
             local x = k % N
             local y = (k // N) % N
             local z = k // NN
-            local px, py = GetMidPoint(x, y, z)
-            if abs(px - mousex) < HALFCELL and
-               abs(py - mousey) < HALFCELL then
+            if NearMidPoint(mousex, mousey, x, y, z) then
                 if not firstchange then
                     RememberCurrentState()
                     firstchange = true
@@ -7539,9 +6537,7 @@ function SelectLiveCells(mousex, mousey, firstcall)
             local x = k % N
             local y = (k // N) % N
             local z = k // NN
-            local px, py = GetMidPoint(x, y, z)
-            if abs(px - mousex) < HALFCELL and
-               abs(py - mousey) < HALFCELL then
+            if NearMidPoint(mousex, mousey, x, y, z) then
                 if not selected[k] then
                     if not firstchange then
                         RememberCurrentState()
@@ -7792,22 +6788,6 @@ end
 
 --------------------------------------------------------------------------------
 
-function ViewChanged(rotate)
-    -- cube needs recreating on rotate or depth shade toggle
-    lastHistorySize = -1
-    lastCubeSize = -1
-    lastBusyCubeSize["E"] = -1
-    lastBusyCubeSize["O"] = -1
-    if not rotate then
-        -- sphere only needs recreating on depth shade toggle
-        lastSphereSize = -1
-        lastBusySphereSize["E"] = -1
-        lastBusySphereSize["O"] = -1
-    end
-end
-
---------------------------------------------------------------------------------
-
 function Rotate(xangle, yangle, zangle, display)
     if display == nil then display = true end
     local x = xangle * DEGTORAD
@@ -7843,13 +6823,6 @@ function Rotate(xangle, yangle, zangle, display)
     local hnew = g*xiyo + h*yiyo + i*ziyo
     local inew = g*xizo + h*yizo + i*zizo
 
-    -- check if the view changed
-    if (xixo ~= anew) or (xiyo ~= bnew) or (xizo ~= cnew) or
-       (yixo ~= dnew) or (yiyo ~= enew) or (yizo ~= fnew) or
-       (zixo ~= gnew) or (ziyo ~= hnew) or (zizo ~= inew) then
-        ViewChanged(true)
-    end
-
     -- update the transformation matrix
     xixo = anew
     xiyo = bnew
@@ -7879,7 +6852,7 @@ function InitialView(display)
     -- rotate to a nice view but don't call Refresh
     Rotate(160, 20, 0, false)
     -- user can hit the up arrow 4 times and the right arrow 4 times
-    -- to see an untilted XY plane parallel with the screen
+    -- to see untilted XY planes parallel with the screen
 
     FitGrid(display)    -- calls Refresh if display is true
 end
@@ -7887,11 +6860,7 @@ end
 --------------------------------------------------------------------------------
 
 function InitDepthShading()
-    -- initialize each depth shading layer
-    local extradepth = round(depthlayers * sqrt(3))
-    mindepth = -extradepth // 2
-    maxdepth = depthlayers + extradepth // 2
-    ovt{"setdepthshading3d", depthshading, depthlayers, mindepth, maxdepth}
+    ovt{"setdepthshading3d", depthshading, depthrange}
 end
 
 --------------------------------------------------------------------------------
@@ -7916,9 +6885,6 @@ function Initialize()
     else
         SetGridSizeOnly(N)
     end
-
-    -- create reference cube (never displayed)
-    refcube = CreateCube(0,0,0)
 
     ClearCells()
     if rulestring == DEFAULT_RULE then

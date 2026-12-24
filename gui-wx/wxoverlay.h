@@ -9,6 +9,7 @@
     #pragma warning(disable:4702)   // disable "unreachable code" warnings from MSVC
 #endif
 #include <map>                      // for std::map
+#include <vector>                   // for std::vector
 #ifdef _MSC_VER
     #pragma warning(default:4702)   // enable "unreachable code" warnings
 #endif
@@ -71,26 +72,8 @@ public:
     // clear the list of clips managed (does not delete the clips)
     void Clear();
 
-    // add the named clip to the live list to manage
-    void AddLiveClip(const Clip *clip);
-
-    // add the named clip to the even list to manage
-    void AddEvenClip(const Clip *clip);
-
-    // add the named clip to the odd list to manage
-    void AddOddClip(const Clip *clip);
-
     // add the named clip to the history list to manage
     void AddHistoryClip(const Clip *clip);
-
-    // get an array of the live clips managed and the number of clips
-    const Clip **GetLiveClips(int *numclips);
-
-    // get an array of the even clips managed and the number of clips
-    const Clip **GetEvenClips(int *numclips);
-
-    // get an array of the odd clips managed and the number of clips
-    const Clip **GetOddClips(int *numclips);
 
     // get an array of the history clips managed and the number of clips
     const Clip **GetHistoryClips(int *numclips);
@@ -168,10 +151,8 @@ public:
     const Clip *GetHistoryNotActiveClip(int *clipwd);
 
 private:
-    int lsize, esize, osize, hsize;
-    int lclips, eclips, oclips, hclips;
-    const Clip **lcliplist, **ecliplist;
-    const Clip **ocliplist, **hcliplist;
+    int hsize, hclips;
+    const Clip **hcliplist;
     const Clip *lclip, *oclip, *eclip, *sclip;
     const Clip *pclip, *aclip, *lnaclip, *snaclip;
     const Clip *elnaclip, *olnaclip, *hclip, *hnaclip;
@@ -670,17 +651,58 @@ private:
     void UpdateBoundingBoxFromHistory();
     // Update bounding box from history cells.
 
-    void Display3DNormal(const int midx, const int midy, const int stepi, const int stepj);
-    // Display live cells in Move mode for non-BusyBoxes algos.
+    // A cell about to be drawn using perspective projection.
+    typedef struct {
+        double x, y, z;             // mid point relative to center of rotation (not rotated)
+        double drawx, drawy;        // projected mid point
+        double scale;               // > 1 if nearer than center of rotation, < 1 if further away
+        int shade;                  // amount to add to RGB levels for depth shading
+        int depthlevel;             // for choosing a sphere table
+    } Cell3D;
 
-    void Display3DBusyBoxes(const int midx, const int midy, const int stepi, const int stepj);
-    // Display live cells in Move mode for BusyBoxes algo.
+    // Colors for drawing a small sphere (see Draw3DSphere).
+    typedef struct {
+        double radius;
+        std::vector<unsigned int> pixels;
+    } SphereTable;
 
-    void Display3DNormalEditing(const int midx, const int midy, const int stepi, const int stepj, const bool editing);
-    // Display live cells in Draw or Select modes for non-BusyBoxes algos.
+    void Get3DCellOrder(const int mincell, const int maxcell, const double eye, std::vector<int> &order);
+    // Get the order in which to traverse cell positions along one axis
+    // so that cells are drawn from back to front.
 
-    void Display3DBusyBoxesEditing(const int midx, const int midy, const int stepi, const int stepj, const bool editing);
-    // Display live cells in Draw or Select modes for BusyBoxes algos.
+    bool Project3DCell(const int x, const int y, const int z, Cell3D &cell);
+    // Initialize the given cell and return false if it's not visible.
+
+    void Fill3DFace(const double *px, const double *py, const unsigned int rgba);
+    // Fill the projected face of a cube.
+
+    void Draw3DEdge(double x1, double y1, double x2, double y2, const double width, const unsigned int rgba);
+    // Draw the projected edge of a cube.
+
+    void Draw3DCube(const Cell3D &cell, const double inset, const unsigned int rgba, const bool solid);
+    // Draw a cube.  If solid is true then the faces are shaded and the edges are drawn.
+
+    void Draw3DSphere(const Cell3D &cell, const bool evencell, const unsigned int rgba, const double increment);
+    // Draw a sphere.
+
+    void Draw3DPoint(const Cell3D &cell, const Clip *clipptr);
+    // Draw a point.
+
+    void Draw3DLiveCell(const Cell3D &cell, const bool evencell);
+    // Draw a live cell as a cube, sphere or point.
+
+    void Draw3DTranslucentCell(const Cell3D &cell, const Clip *clipptr);
+    // Draw a selected/paste/active/history cell.
+
+    void Draw3DHistoryCell(const Cell3D &cell, const unsigned char age);
+    // Draw a history cell.
+
+    void Display3DNormal();
+    // Display live cells in Move mode.
+
+    void Display3DEditing(const bool editing);
+    // Display cells in Draw or Select modes, or if there are any
+    // select/paste/history cells.
 
     const char *PopulateGrid(lua_State *L, const int n, int idx, Table &destgrid);
     // Populate a grid from the supplied pattern.
@@ -777,14 +799,20 @@ private:
     double zixo, zizo, ziyo;
     bool depthshading;              // whether to draw with depth shading
     celltypes celltype;             // what shape to use for cells
-    int depthlayers;                // number of depth layers
-    int mindepth, maxdepth;         // depth layer range
+    int depthrange;                 // change in RGB levels from front to back of grid
     ClipManager clipmanager;        // manage the list of clips needed for rendering
-    int fromx, tox, stepx;          // for grid traversal when rendering
-    int fromy, toy, stepy;
-    int fromz, toz, stepz;
-    int cellsize, midcell;          // cell size and mid point for rendering
-    int toolbarht;                  // toolbar height
+    int drawminx, drawmaxx;         // range of cells to draw
+    int drawminy, drawmaxy;
+    int drawminz, drawmaxz;
+    double pixelscale;              // physical pixels per logical pixel when rendering
+    double cellwidth;               // cell size in physical pixels
+    double cubeinset;               // gap between edge of cell and live cube
+    double midgrid;                 // distance from edge of grid to center of rotation
+    double mid3dx, mid3dy;          // projected position of center of rotation
+    double eyedist;                 // distance from eye to center of rotation
+    double eyex, eyey, eyez;        // position of eye relative to unrotated grid
+    int faceshade[6];               // amount to darken each face of a cube
+    std::vector<SphereTable> spheretables;  // tables used in current frame
     int showhistory;                // cell history longevity: 0 off, >0 on
     bool fadehistory;               // whether to fade history cells
     int *modN, *modNN;              // lookup tables for fast divide and mod operations

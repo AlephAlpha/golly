@@ -306,33 +306,19 @@ void Clip::RemoveIndex() {
 
 // -----------------------------------------------------------------------------
 
+const int depthlevels = 128;  // number of levels from front to back of 3D grid (see Draw3DSphere)
+
+// -----------------------------------------------------------------------------
+
 const int clipbatch = 16;    // clip batch size for allocation
 
 ClipManager::ClipManager() {
     Clear();
-    lsize = clipbatch;
-    esize = clipbatch;
-    osize = clipbatch;
     hsize = clipbatch;
-    lcliplist = (const Clip**)malloc(lsize * sizeof(*lcliplist));
-    ecliplist = (const Clip**)malloc(esize * sizeof(*ecliplist));
-    ocliplist = (const Clip**)malloc(osize * sizeof(*ocliplist));
     hcliplist = (const Clip**)malloc(hsize * sizeof(*hcliplist));
 }
 
 ClipManager::~ClipManager() {
-    if (lcliplist) {
-        free(lcliplist);
-        lcliplist = NULL;
-    }
-    if (ecliplist) {
-        free(ecliplist);
-        ecliplist = NULL;
-    }
-    if (ocliplist) {
-        free(ocliplist);
-        ocliplist = NULL;
-    }
     if (hcliplist) {
         free(hcliplist);
         hcliplist = NULL;
@@ -340,9 +326,6 @@ ClipManager::~ClipManager() {
 }
 
 void ClipManager::Clear() {
-    lclips = 0;
-    eclips = 0;
-    oclips = 0;
     hclips = 0;
     lclip = NULL;
     eclip = NULL;
@@ -358,33 +341,6 @@ void ClipManager::Clear() {
     hnaclip = NULL;
 }
 
-void ClipManager::AddLiveClip(const Clip *liveclip) {
-    if (lclips == lsize) {
-        // allocate more memory
-        lsize += clipbatch;
-        lcliplist = (const Clip**)realloc(lcliplist, lsize * sizeof(*lcliplist));
-    }
-    lcliplist[lclips++] = liveclip;
-}
-
-void ClipManager::AddEvenClip(const Clip *clip) {
-    if (eclips == esize) {
-        // allocate more memory
-        esize += clipbatch;
-        ecliplist = (const Clip**)realloc(ecliplist, esize * sizeof(*ecliplist));
-    }
-    ecliplist[eclips++] = clip;
-}
-
-void ClipManager::AddOddClip(const Clip *clip) {
-    if (oclips == osize) {
-        // allocate more memory
-        osize += clipbatch;
-        ocliplist = (const Clip**)realloc(ocliplist, osize * sizeof(*ocliplist));
-    }
-    ocliplist[oclips++] = clip;
-}
-
 void ClipManager::AddHistoryClip(const Clip *clip) {
     if (hclips == hsize) {
         // allocate more memory
@@ -392,21 +348,6 @@ void ClipManager::AddHistoryClip(const Clip *clip) {
         hcliplist = (const Clip**)realloc(hcliplist, hsize * sizeof(*hcliplist));
     }
     hcliplist[hclips++] = clip;
-}
-
-const Clip **ClipManager::GetLiveClips(int *numclips) {
-    *numclips = lclips;
-    return lcliplist;
-}
-
-const Clip **ClipManager::GetEvenClips(int *numclips) {
-    *numclips = eclips;
-    return ecliplist;
-}
-
-const Clip **ClipManager::GetOddClips(int *numclips) {
-    *numclips = oclips;
-    return ocliplist;
 }
 
 const Clip **ClipManager::GetHistoryClips(int *numclips) {
@@ -770,6 +711,7 @@ Overlay::Overlay()
     // 3D
     stepsize = 1;
     depthshading = false;
+    depthrange = 0;
     celltype = cube;
     gridsize = 0;
     showhistory = 0;
@@ -7212,9 +7154,7 @@ const char *Overlay::Do3DSetCellType(lua_State *L, const int n, int *nresults) {
 // -----------------------------------------------------------------------------
 // Arguments:
 // depthshading boolean
-// depthlayers  integer
-// mindepth     integer
-// maxdepth     integer
+// depthrange   integer      change in RGB levels from front to back of grid
 
 const char *Overlay::Do3DSetDepthShading(lua_State *L, const int n, int *nresults) {
     const char *error = NULL;
@@ -7222,9 +7162,7 @@ const char *Overlay::Do3DSetDepthShading(lua_State *L, const int n, int *nresult
     // get depth shading flag
     int idx = 2;
     if ((error = ReadLuaBoolean(L, n, idx++, &depthshading, "depthshading")) != NULL) return error;
-    if ((error = ReadLuaInteger(L, n, idx++, &depthlayers, "depthlayers")) != NULL) return error;
-    if ((error = ReadLuaInteger(L, n, idx++, &mindepth, "mindepth")) != NULL) return error;
-    if ((error = ReadLuaInteger(L, n, idx++, &maxdepth, "maxdepth")) != NULL) return error;
+    if ((error = ReadLuaInteger(L, n, idx++, &depthrange, "depthrange")) != NULL) return error;
 
     return error;
 }
@@ -7292,9 +7230,9 @@ const Clip *Overlay::GetClip(const char *clipname) {
 // -----------------------------------------------------------------------------
 
 const char *Overlay::Update3DClips(const bool editing) {
+    // the first pixel in each clip specifies the color used to draw a type of cell
     char clipname[20];
     const Clip *current;
-    int numclips = maxdepth - mindepth + 1;
 
     // clear current clips
     clipmanager.Clear();
@@ -7318,37 +7256,14 @@ const char *Overlay::Update3DClips(const bool editing) {
     // check algo
     if (ruletype == bb || ruletype == bbw) {
         // busyboxes
-        if (depthshading && celltype != point) {
-            // get depth shading clips
-            for (int i = 0; i < numclips; i++) {
-                sprintf(clipname, "E%d", i + mindepth);
-                if ((current = GetClip(clipname)) == NULL) return OverlayError("missing even depth clip");
-                clipmanager.AddEvenClip(current);
-                sprintf(clipname, "O%d", i + mindepth);
-                if ((current = GetClip(clipname)) == NULL) return OverlayError("missing odd depth clip");
-                clipmanager.AddOddClip(current);
-            }
-        } else {
-            // get standard clips
-            if ((current = GetClip("E")) == NULL) return OverlayError("missing even clip");
-            clipmanager.SetEvenClip(current);
-            if ((current = GetClip("O")) == NULL) return OverlayError("missing odd clip");
-            clipmanager.SetOddClip(current);
-        }
+        if ((current = GetClip("E")) == NULL) return OverlayError("missing even clip");
+        clipmanager.SetEvenClip(current);
+        if ((current = GetClip("O")) == NULL) return OverlayError("missing odd clip");
+        clipmanager.SetOddClip(current);
     } else {
         // standard algos
-        if (depthshading && celltype != point) {
-            // get depth shading clips
-            for (int i = 0; i < numclips; i++) {
-                sprintf(clipname, "L%d", i + mindepth);
-                if ((current = GetClip(clipname)) == NULL) return OverlayError("missing live depth clip");
-                clipmanager.AddLiveClip(current);
-            }
-        } else {
-            // get standard clips
-            if ((current = GetClip("L")) == NULL) return OverlayError("missing live clip");
-            clipmanager.SetLiveClip(current);
-        }
+        if ((current = GetClip("L")) == NULL) return OverlayError("missing live clip");
+        clipmanager.SetLiveClip(current);
     }
 
     // check for select
@@ -7395,16 +7310,15 @@ const char *Overlay::Update3DClips(const bool editing) {
 
 // -----------------------------------------------------------------------------
 // Arguments:
-// fromx        integer
-// tox          integer
-// stepx        integer
-// fromy        integer
-// toy          integer
-// stepy        integer
-// fromz        integer
-// toz          integer
-// stepz        integer
+// minx         integer
+// maxx         integer
+// miny         integer
+// maxy         integer
+// minz         integer
+// maxz         integer
 // cellsize     integer
+// border       integer
+// eyedist      number
 // editing      boolean
 // toolbarht    integer
 
@@ -7419,192 +7333,201 @@ const char *Overlay::Do3DDisplayCells(lua_State *L, const int n, int *nresults) 
 
     // whether editing flag
     bool editing = false;
+    int cellsize, border, toolbarht;
 
     int idx = 2;
-    if ((error = ReadLuaInteger(L, n, idx++, &fromx, "fromx")) != NULL) return error;
-    if ((error = ReadLuaInteger(L, n, idx++, &tox, "tox")) != NULL) return error;
-    if ((error = ReadLuaInteger(L, n, idx++, &stepx, "stepx")) != NULL) return error;
-    if ((error = ReadLuaInteger(L, n, idx++, &fromy, "fromy")) != NULL) return error;
-    if ((error = ReadLuaInteger(L, n, idx++, &toy, "toy")) != NULL) return error;
-    if ((error = ReadLuaInteger(L, n, idx++, &stepy, "stepy")) != NULL) return error;
-    if ((error = ReadLuaInteger(L, n, idx++, &fromz, "fromz")) != NULL) return error;
-    if ((error = ReadLuaInteger(L, n, idx++, &toz, "toz")) != NULL) return error;
-    if ((error = ReadLuaInteger(L, n, idx++, &stepz, "stepz")) != NULL) return error;
+    if ((error = ReadLuaInteger(L, n, idx++, &drawminx, "minx")) != NULL) return error;
+    if ((error = ReadLuaInteger(L, n, idx++, &drawmaxx, "maxx")) != NULL) return error;
+    if ((error = ReadLuaInteger(L, n, idx++, &drawminy, "miny")) != NULL) return error;
+    if ((error = ReadLuaInteger(L, n, idx++, &drawmaxy, "maxy")) != NULL) return error;
+    if ((error = ReadLuaInteger(L, n, idx++, &drawminz, "minz")) != NULL) return error;
+    if ((error = ReadLuaInteger(L, n, idx++, &drawmaxz, "maxz")) != NULL) return error;
     if ((error = ReadLuaInteger(L, n, idx++, &cellsize, "cellsize")) != NULL) return error;
+    if ((error = ReadLuaInteger(L, n, idx++, &border, "border")) != NULL) return error;
+    if ((error = ReadLuaNumber(L, n, idx++, &eyedist, "eyedist")) != NULL) return error;
     if ((error = ReadLuaBoolean(L, n, idx++, &editing, "editing")) != NULL) return error;
     if ((error = ReadLuaInteger(L, n, idx++, &toolbarht, "toolbarht")) != NULL) return error;
 
-    // ensure required clips are present
-    if ((error = Update3DClips(editing)) != NULL) return error;
-    
-    if (autoscale) {
-        cellsize *= intscale;
-        toolbarht *= intscale;
+    if (cellsize < 1) return OverlayError("cellsize must be > 0");
+    if (eyedist <= (N + 1) * cellsize * sqrt(3.0) / 2) {
+        // some cells could be behind the eye
+        return OverlayError("eyedist is too small");
     }
 
-    // compute midcell
-    midcell = (cellsize / 2) - ((gridsize + 1 - (gridsize % 2)) * cellsize / 2);
+    // ensure required clips are present
+    if ((error = Update3DClips(editing)) != NULL) return error;
 
-    // set flag if overlays (select, paste, active or history) need to be drawn
-    const int numselectkeys = select3d.GetNumKeys();
-    const int numpastekeys = paste3d.GetNumKeys();
-    const int numactivekeys = active3d.GetNumKeys();
-    const bool drawover = editing || numselectkeys > 0 || numpastekeys > 0 || numactivekeys > 0 || showhistory > 0;
+    // convert to physical pixels
+    pixelscale = autoscale ? intscale : 1;
+    cellwidth = cellsize * pixelscale;
+    eyedist *= pixelscale;
+    toolbarht *= pixelscale;
+
+    // a cube is drawn half a pixel bigger on each side so that small cubes don't vanish
+    cubeinset = (border - 0.5) * pixelscale;
+    if (cubeinset > cellwidth * 0.4) cubeinset = cellwidth * 0.4;
+
+    // rotation occurs about the middle of the middle cell (this must match MIDGRID in 3D.lua)
+    midgrid = (N + 1 - (N % 2)) * cellwidth / 2;
+
+    // the projection plane goes through the center of rotation and is parallel to
+    // the screen, so calculate the eye's position relative to the unrotated grid
+    eyex = -eyedist * zixo;
+    eyey = -eyedist * ziyo;
+    eyez = -eyedist * zizo;
 
     // compute midpoint of overlay
-    const int midx = ovwd / 2;
-    const int midy = ovht / 2 + toolbarht / 2;
+    mid3dx = ovwd / 2;
+    mid3dy = ovht / 2 + toolbarht / 2;
 
-    // compute loop increments
-    const int stepi = gridsize * stepy;
-    const int stepj = gridsize * stepz;
+    // calculate the amount of light on each face of a cube, assuming the light source is
+    // in front of the grid (the order is -x, +x, -y, +y, -z, +z)
+    const double facecos[6] = { -zixo, zixo, -ziyo, ziyo, -zizo, zizo };
+    for (int i = 0; i < 6; i++) {
+        // 0 is brightest
+        faceshade[i] = int((facecos[i] + 1.0) / 2.0 * 128);
+    }
+
+    // set flag if overlays (select, paste, active or history) need to be drawn
+    const bool drawover = editing || showhistory > 0 || select3d.GetNumKeys() > 0 ||
+                          paste3d.GetNumKeys() > 0 || active3d.GetNumKeys() > 0;
 
     // check for history display
     if (showhistory > 0) UpdateBoundingBoxFromHistory();
 
-    // adjust for loop
-    tox += stepx;
-    toy += stepy;
-    toz += stepz;
-
-    // enable blending
-    alphablend = true;
+    // avoid any illegal cell positions
+    if (drawminx < 0) drawminx = 0;
+    if (drawminy < 0) drawminy = 0;
+    if (drawminz < 0) drawminz = 0;
+    if (drawmaxx >= N) drawmaxx = N - 1;
+    if (drawmaxy >= N) drawmaxy = N - 1;
+    if (drawmaxz >= N) drawmaxz = N - 1;
 
     // mark target clip as changed
     DisableTargetClipIndex();
 
-    // check rule family
-    if (ruletype == bb || ruletype == bbw) {
-        if (drawover) {
-            Display3DBusyBoxesEditing(midx, midy, stepi, stepj, editing);
-        } else {
-            Display3DBusyBoxes(midx, midy, stepi, stepj);
-        }
-    } else {
-        if (drawover) {
-            Display3DNormalEditing(midx, midy, stepi, stepj, editing);
-        } else {
-            Display3DNormal(midx, midy, stepi, stepj);
-        }
-    }
+    // the colors and scale might have changed since the last call
+    spheretables.assign(3 * depthlevels * 2, SphereTable());
 
-    // disable blending
-    alphablend = false;
+    if (drawover) {
+        Display3DEditing(editing);
+    } else {
+        Display3DNormal();
+    }
 
     return error;
 }
 
 // -----------------------------------------------------------------------------
 
-void Overlay::Display3DNormal(const int midx, const int midy, const int stepi, const int stepj) {
-    // iterate over the grid in the order specified
-    const unsigned char *grid3values = grid3d.GetValues();
+void Overlay::Get3DCellOrder(const int mincell, const int maxcell, const double eye, std::vector<int> &order) {
+    // With orthographic projection it's enough to start at the cell in the furthest corner,
+    // but with perspective projection the eye can be level with a cell inside the grid.
+    // In that case we have to approach the eye's position from both directions.
+    const int eyecell = int(floor((eye + midgrid) / cellwidth));
+    order.clear();
+    for (int i = mincell; i <= maxcell && i < eyecell; i++) order.push_back(i);
+    for (int i = maxcell; i >= mincell && i > eyecell; i--) order.push_back(i);
+    if (eyecell >= mincell && eyecell <= maxcell) order.push_back(eyecell);
+}
 
-    // get midpoint
-    int mx = 0;
-    int my = 0;
-    int x, y, z;
-    int drawx, drawy;
+// -----------------------------------------------------------------------------
 
-    // check for depth shading
-    int j = gridsize * fromz;
-    if (depthshading && celltype != point) {
-        const double zdepth = gridsize * cellsize * 0.5;
-        const double zdepth2 = zdepth + zdepth;
+bool Overlay::Project3DCell(const int x, const int y, const int z, Cell3D &cell) {
+    // get the mid point of the cell relative to the center of rotation
+    cell.x = (x + 0.5) * cellwidth - midgrid;
+    cell.y = (y + 0.5) * cellwidth - midgrid;
+    cell.z = (z + 0.5) * cellwidth - midgrid;
 
-        // get depth shading clips
-        int numclips;
-        const Clip **liveclips = clipmanager.GetLiveClips(&numclips);
-        const Clip *liveclip = *liveclips;
-        // get midpoint of clip
-        int livew = liveclip->cwd >> 1;
-        mx = midx - livew;
-        my = midy - livew;
+    // rotate it and use perspective projection
+    const double depth = cell.x * zixo + cell.y * ziyo + cell.z * zizo;
+    cell.scale = eyedist / (eyedist + depth);
+    cell.drawx = mid3dx + (cell.x * xixo + cell.y * xiyo + cell.z * xizo) * cell.scale;
+    cell.drawy = mid3dy + (cell.x * yixo + cell.y * yiyo + cell.z * yizo) * cell.scale;
 
-        // iterate over cells back to front
-        for (z = fromz; z != toz; z += stepz) {
-            if (zaxis[z]) {
-                int i = gridsize * (fromy + j);
-                for (y = fromy; y != toy; y += stepy) {
-                    if (yaxis[y]) {
-                        for (x = fromx; x != tox; x += stepx) {
-                            if (grid3values[i + x]) {
-                                // use orthographic projection
-                                int xc = x * cellsize + midcell;
-                                int yc = y * cellsize + midcell;
-                                int zc = z * cellsize + midcell;
-                                double zval = xc * zixo + yc * ziyo + zc * zizo;
-                                int layer = depthlayers * (zval + zdepth) / zdepth2 - mindepth;
-                                drawx = mx + xc * xixo + yc * xiyo + zc * xizo;
-                                drawy = my + xc * yixo + yc * yiyo + zc * yizo;
-                                Draw3DCell(drawx, drawy, liveclips[layer]);
-                            }
-                        }
-                    }
-                    i += stepi;
-                }
+    // cells become darker as their depth increases
+    const double relativedepth = depth / (gridsize * cellwidth) + 0.5;  // 0 to 1 if grid isn't tilted
+    cell.shade = depthshading ? -int(floor(depthrange * relativedepth + 0.5)) : 0;
+
+    // the depth of a corner cell can't be outside the range -1 to 2
+    cell.depthlevel = int((relativedepth + 1) * depthlevels);
+    if (cell.depthlevel < 0) cell.depthlevel = 0;
+    if (cell.depthlevel >= 3 * depthlevels) cell.depthlevel = 3 * depthlevels - 1;
+
+    // return false if the cell is completely outside the render target
+    // (the nearest corner of a cell can be projected a bit further than its mid point)
+    const double radius = cellwidth * cell.scale * 1.5 + 1;
+    return cell.drawx + radius >= 0 && cell.drawx - radius < wd &&
+           cell.drawy + radius >= 0 && cell.drawy - radius < ht;
+}
+
+// -----------------------------------------------------------------------------
+
+static inline int Clamp255(const int i) {
+    return i < 0 ? 0 : (i > 255 ? 255 : i);
+}
+
+static inline unsigned int AdjustRGB(const unsigned int rgba, const int amount) {
+    // add given amount to the RGB components but don't change the alpha component
+    return BYTE2RED((unsigned int)Clamp255(int(RED2BYTE(rgba)) + amount)) |
+           BYTE2GREEN((unsigned int)Clamp255(int(GREEN2BYTE(rgba)) + amount)) |
+           BYTE2BLUE((unsigned int)Clamp255(int(BLUE2BYTE(rgba)) + amount)) |
+           (rgba & AMASK);
+}
+
+static inline unsigned int ClipColor(const Clip *clipptr) {
+    // return the color of the given clip's first pixel
+    return *(unsigned int*)clipptr->cdata;
+}
+
+// -----------------------------------------------------------------------------
+
+void Overlay::Fill3DFace(const double *px, const double *py, const unsigned int rgba) {
+    // Fill a convex quadrilateral.  A pixel is only drawn if its center is inside, so faces
+    // that share an edge won't have any gaps between them and won't draw a pixel twice
+    // (the latter is essential if the color is translucent).
+    double topy[4], bottomy[4], topx[4], slope[4];
+    double miny = py[0], maxy = py[0];
+    for (int i = 0; i < 4; i++) {
+        int t = i, b = (i + 1) & 3;
+        // always go from top to bottom so a shared edge gets identical results
+        if (py[t] > py[b]) { int temp = t; t = b; b = temp; }
+        topx[i] = px[t];
+        topy[i] = py[t];
+        bottomy[i] = py[b];
+        slope[i] = py[b] > py[t] ? (px[b] - px[t]) / (py[b] - py[t]) : 0.0;
+        if (py[i] < miny) miny = py[i];
+        if (py[i] > maxy) maxy = py[i];
+    }
+    if (maxy < 0 || miny >= ht) return;
+
+    int row = miny > 0 ? int(ceil(miny)) : 0;
+    const int lastrow = maxy >= ht ? ht - 1 : int(ceil(maxy)) - 1;
+
+    const unsigned int source = rgba;
+    const unsigned int alpha = ALPHA2BYTE(rgba) + 1;
+    const unsigned int invalpha = 257 - alpha;
+    const bool isopaque = (rgba & AMASK) == AMASK;
+
+    for (; row <= lastrow; row++) {
+        double left = wd, right = 0;
+        for (int i = 0; i < 4; i++) {
+            if (row >= topy[i] && row < bottomy[i]) {
+                const double x = topx[i] + (row - topy[i]) * slope[i];
+                if (x < left) left = x;
+                if (x > right) right = x;
             }
-            j += stepj;
         }
-    } else {
-        // flat shading
-        int livew = 0;
-        const Clip *liveclip = clipmanager.GetLiveClip(&livew);
-        // get midpoint of clip
-        livew >>= 1;
-        mx = midx - livew;
-        my = midy - livew;
-
-        // check if drawing points and point is opaque
-        if (celltype == point && liveclip->cdata[3] == 255) {
-            // set the drawing color to the pixel in the clip
-            unsigned int rgba = *(unsigned int*)liveclip->cdata;
-            // iterate over cells back to front
-            unsigned int *lpixmap = (unsigned int*)pixmap;
-            for (z = fromz; z != toz; z += stepz) {
-                if (zaxis[z]) {
-                    int i = gridsize * (fromy + j);
-                    for (y = fromy; y != toy; y += stepy) {
-                        if (yaxis[y]) {
-                            for (x = fromx; x != tox; x += stepx) {
-                                if (grid3values[i + x]) {
-                                    // use orthographic projection
-                                    int xc = x * cellsize + midcell;
-                                    int yc = y * cellsize + midcell;
-                                    int zc = z * cellsize + midcell;
-                                    drawx = mx + xc * xixo + yc * xiyo + zc * xizo;
-                                    drawy = my + xc * yixo + yc * yiyo + zc * yizo;
-                                    if (PixelInTarget(drawx, drawy)) *(lpixmap + drawy*wd + drawx) = rgba;
-                                }
-                            }
-                        }
-                        i += stepi;
-                    }
-                }
-                j += stepj;
-            }
+        int col = left > 0 ? int(ceil(left)) : 0;
+        const int endcol = right >= wd ? wd : int(ceil(right));
+        unsigned int *lp = ((unsigned int*)pixmap) + row * wd + col;
+        if (isopaque) {
+            for (; col < endcol; col++) *lp++ = source;
         } else {
-            for (z = fromz; z != toz; z += stepz) {
-                if (zaxis[z]) {
-                    int i = gridsize * (fromy + j);
-                    for (y = fromy; y != toy; y += stepy) {
-                        if (yaxis[y]) {
-                            for (x = fromx; x != tox; x += stepx) {
-                                if (grid3values[i + x]) {
-                                    // use orthographic projection
-                                    int xc = x * cellsize + midcell;
-                                    int yc = y * cellsize + midcell;
-                                    int zc = z * cellsize + midcell;
-                                    drawx = mx + xc * xixo + yc * xiyo + zc * xizo;
-                                    drawy = my + xc * yixo + yc * yiyo + zc * yizo;
-                                    Draw3DCell(drawx, drawy, liveclip);
-                                }
-                            }
-                        }
-                        i += stepi;
-                    }
-                }
-                j += stepj;
+            for (; col < endcol; col++) {
+                const unsigned int dest = *lp;
+                ALPHABLENDOPAQUEDEST(source, dest, lp, alpha, invalpha);
+                lp++;
             }
         }
     }
@@ -7612,506 +7535,393 @@ void Overlay::Display3DNormal(const int midx, const int midy, const int stepi, c
 
 // -----------------------------------------------------------------------------
 
-void Overlay::Display3DNormalEditing(const int midx, const int midy, const int stepi, const int stepj, const bool editing) {
-    // iterate over the grid in the order specified
-    const unsigned char *grid3values = grid3d.GetValues();
-    int j = gridsize * fromz;
-    int x, y, z;
-    const Clip **liveclips = NULL;
-    const Clip *liveclip = NULL;
-    int livew = 0;
-    const Clip **historyclips = NULL;
-    const Clip *historyclip = NULL;
-    int historyw = 0;
-    double zd = 0;
-    double zd2 = 0;
-    const bool usedepth = (depthshading && celltype != point);
-
-    // get required clips and compute midpoints
-    // history cells
-    if (showhistory > 0) {
-        int numclips;
-        if (fadehistory) {
-            historyclips = clipmanager.GetHistoryClips(&numclips);
-            historyclip = *historyclips;
-            historyw = historyclip->cwd;
-        } else {
-            historyclip = clipmanager.GetHistoryClip(&historyw);
-        }
+void Overlay::Draw3DEdge(double x1, double y1, double x2, double y2, const double width, const unsigned int rgba) {
+    // draw an anti-aliased line
+    const bool steep = fabs(y2 - y1) > fabs(x2 - x1);
+    if (steep) {
+        // swap x and y coords
+        double t;
+        t = x1; x1 = y1; y1 = t;
+        t = x2; x2 = y2; y2 = t;
     }
-    // live cells
-    if (usedepth) {
-        int numclips;
-        liveclips = clipmanager.GetLiveClips(&numclips);
-        liveclip = *liveclips;
-        livew = liveclip->cwd;
-        zd = gridsize * cellsize * 0.5;
-        zd2 = zd + zd;
-    } else {
-        liveclip = clipmanager.GetLiveClip(&livew);
+    if (x1 > x2) {
+        // swap end points
+        double t;
+        t = x1; x1 = x2; x2 = t;
+        t = y1; y1 = y2; y2 = t;
     }
-    // select paste, active, etc.
-    int selectw = 0;
-    const Clip *selectclip = clipmanager.GetSelectClip(&selectw);
-    int pastew = 0;
-    const Clip *pasteclip = clipmanager.GetPasteClip(&pastew);
-    int activew = 0;
-    const Clip *activeclip = clipmanager.GetActiveClip(&activew);
-    int livenotw = 0;
-    const Clip *livenotclip = clipmanager.GetLiveNotActiveClip(&livenotw);
-    int selectnotw = 0;
-    const Clip *selectnotclip = clipmanager.GetSelectNotActiveClip(&selectnotw);
-    int historynotw = 0;
-    const Clip *historynotclip = clipmanager.GetHistoryNotActiveClip(&historynotw);
-    historyw >>= 1;
-    livew >>= 1;
-    selectw >>= 1;
-    pastew >>= 1;
-    activew >>= 1;
-    livenotw >>= 1;
-    selectnotw >>= 1;
-    historynotw >>= 1;
-    const double zdepth = zd;
-    const double zdepth2 = zd2;
+    if (x2 - x1 < 0.001) return;
 
-    // lookup the select, paste, active and history grids
-    const unsigned char *select3values = select3d.GetValues();
-    const unsigned char *paste3values = paste3d.GetValues();
-    const unsigned char *active3values = active3d.GetValues();
-    const unsigned char *history3values = history3d.GetValues();
+    const int majorsize = steep ? ht : wd;
+    const int minorsize = steep ? wd : ht;
+    const int majorstep = steep ? wd : 1;
+    const int minorstep = steep ? 1 : wd;
+    if (x2 < 0 || x1 >= majorsize) return;
 
-    unsigned char gv = 0;
-    unsigned char sv = 0;
-    unsigned char pv = 0;
-    unsigned char av = 0;
-    unsigned char hv = 0;
-    int ix;
-    int drawx, drawy;
+    const double slope = (y2 - y1) / (x2 - x1);
+    const double reach = width * 0.5 * sqrt(1.0 + slope * slope) + 0.5;
+    const int first = x1 > 0 ? int(floor(x1 + 0.5)) : 0;
+    const int last = x2 >= majorsize - 1 ? majorsize - 1 : int(floor(x2 + 0.5));
 
-    // draw cells with select/paste/active/history
-    for (z = fromz; z != toz; z += stepz) {
-        int i = gridsize * (fromy + j);
-        for (y = fromy; y != toy; y += stepy) {
-            for (x = fromx; x != tox; x += stepx) {
-                ix = i + x;
-                gv = grid3values[ix];
-                sv = select3values[ix];
-                pv = paste3values[ix];
-                av = active3values[ix];
-                hv = history3values[ix];
-                if (gv || sv || pv || av || hv) {
-                    // use orthographic projection
-                    int xc = x * cellsize + midcell;
-                    int yc = y * cellsize + midcell;
-                    int zc = z * cellsize + midcell;
-                    if (usedepth) {
-                        double zval = xc * zixo + yc * ziyo + zc * zizo;
-                        int layer = depthlayers * (zval + zdepth) / zdepth2 - mindepth;
-                        liveclip = liveclips[layer];
-                    }
-                    drawx = midx + xc * xixo + yc * xiyo + zc * xizo;
-                    drawy = midy + xc * yixo + yc * yiyo + zc * yizo;
-                    // check for editing
-                    if (editing) {
-                        // draw the cell
-                        if (av) {
-                            // cell is within active plane
-                            if (gv) {
-                                // draw live cell
-                                Draw3DCell(drawx - livew, drawy - livew, liveclip);
-                            }
-                            // draw active plane cell
-                            Draw3DCell(drawx - activew, drawy - activew, activeclip);
-                            if (sv) {
-                                // draw selected cell
-                                Draw3DCell(drawx - selectw, drawy - selectw, selectclip);
-                            }
-                            // check for history
-                            if (hv) {
-                                // draw history cell
-                                if (fadehistory) {
-                                    Draw3DCell(drawx - historyw, drawy - historyw, historyclips[showhistory - hv]);
-                                } else {
-                                    Draw3DCell(drawx - historyw, drawy - historyw, historyclip);
-                                }
-                            }
-                        } else {
-                            // cell is outside of active plan
-                            if (gv) {
-                                // draw live cell as a point
-                                Draw3DCell(drawx - livenotw, drawy - livenotw, livenotclip);
-                            }
-                            if (sv) {
-                                // draw selected cell as a point
-                                Draw3DCell(drawx - selectnotw, drawy - selectnotw, selectnotclip);
-                            }
-                            if (hv) {
-                                // draw history cell as a point
-                                Draw3DCell(drawx - historynotw, drawy - historynotw, historynotclip);
-                            }
-                        }
-                    } else {
-                        // active plane is not displayed
-                        if (gv) {
-                            // draw live cell
-                            Draw3DCell(drawx - livew, drawy - livew, liveclip);
-                        }
-                        if (sv) {
-                            // draw selected cell
-                            Draw3DCell(drawx - selectw, drawy - selectw, selectclip);
-                        }
-                        // check for history
-                        if (hv) {
-                            // draw history cell
-                            if (fadehistory) {
-                                Draw3DCell(drawx - historyw, drawy - historyw, historyclips[showhistory - hv]);
-                            } else {
-                                Draw3DCell(drawx - historyw, drawy - historyw, historyclip);
-                            }
-                        }
-                    }
-                    // check for paste
-                    if (pv) {
-                        // draw live cell
-                        Draw3DCell(drawx - livew, drawy - livew, liveclip);
-                        // draw paste cell
-                        Draw3DCell(drawx - pastew, drawy - pastew, pasteclip);
-                    }
-                }
+    const unsigned int source = rgba;
+    for (int i = first; i <= last; i++) {
+        const double mid = y1 + slope * (i - x1);
+        if (mid + reach < 0 || mid - reach >= minorsize) continue;
+        int j = mid > reach ? int(ceil(mid - reach)) : 0;
+        int endj = int(floor(mid + reach));
+        if (endj >= minorsize) endj = minorsize - 1;
+        unsigned int *lp = ((unsigned int*)pixmap) + i * majorstep + j * minorstep;
+        for (; j <= endj; j++) {
+            const double coverage = reach - fabs(j - mid);
+            if (coverage >= 1.0) {
+                *lp = source;
+            } else {
+                const unsigned int alpha = (unsigned int)(coverage * 256);
+                const unsigned int invalpha = 256 - alpha;
+                const unsigned int dest = *lp;
+                ALPHABLENDOPAQUEDEST(source, dest, lp, alpha, invalpha);
             }
-            i += stepi;
-        }
-        j += stepj;
-    }
-}
-
-// -----------------------------------------------------------------------------
-
-void Overlay::Display3DBusyBoxes(const int midx, const int midy, const int stepi, const int stepj) {
-    // iterate over the grid in the order specified
-    const unsigned char *grid3values = grid3d.GetValues();
-    int x, y, z;
-
-    // lookup busyboxes clips
-    const Clip **eclips = NULL;
-    const Clip **oclips = NULL;
-    const Clip *eclip = NULL;
-    const Clip *oclip = NULL;
-    int evenw = 0;
-    int oddw = 0;
-    double zd = 0;
-    double zd2 = 0;
-    const bool usedepth = (depthshading && celltype != point);
-
-    // check for depth shading
-    if (usedepth) {
-        // get the depth shading clip lists
-        int numevenclips, numoddclips;
-        eclips = clipmanager.GetEvenClips(&numevenclips);
-        oclips = clipmanager.GetOddClips(&numoddclips);
-        // get width of first clip in each list
-        eclip = *eclips;
-        evenw = eclip->cwd;
-        oclip = *oclips;
-        oddw = oclip->cwd;
-        zd = gridsize * cellsize * 0.5;
-        zd2 = zd + zd;
-    } else {
-        // get the odd and even clips
-        eclip = clipmanager.GetEvenClip(&evenw);
-        oclip = clipmanager.GetOddClip(&oddw);
-    }
-    // get midpoint of clips
-    evenw >>= 1;
-    oddw >>= 1;
-    const double zdepth = zd;
-    const double zdepth2 = zd2;
-    int drawx, drawy;
-    int j = gridsize * fromz;
-
-    // check if drawing points and points are opaque
-    if (celltype == point && eclip->cdata[3] == 255 && oclip->cdata[3] == 255) {
-        // set the even drawing color to the pixel in the clip
-        unsigned int evenrgba = *(unsigned int*)eclip->cdata;
-        // set the odd drawing color to the pixel in the clip
-        unsigned int oddrgba = *(unsigned int*)oclip->cdata;
-        unsigned int *lpixmap = (unsigned int*)pixmap;
-        // iterate over cells back to front
-        for (z = fromz; z != toz; z += stepz) {
-            if (zaxis[z]) {
-                int i = gridsize * (fromy + j);
-                for (y = fromy; y != toy; y += stepy) {
-                    if (yaxis[y]) {
-                        int evencell = ((fromx + y + z) & 1) == 0;
-                        for (x = fromx; x != tox; x += stepx) {
-                            if (grid3values[i + x]) {
-                                // use orthographic projection
-                                int xc = x * cellsize + midcell;
-                                int yc = y * cellsize + midcell;
-                                int zc = z * cellsize + midcell;
-                                drawx = midx + xc * xixo + yc * xiyo + zc * xizo;
-                                drawy = midy + xc * yixo + yc * yiyo + zc * yizo;
-                                if (evencell) {
-                                    if (PixelInTarget(drawx, drawy)) *(lpixmap + drawy*wd + drawx) = evenrgba;
-                                } else {
-                                    if (PixelInTarget(drawx, drawy)) *(lpixmap + drawy*wd + drawx) = oddrgba;
-                                }
-                            }
-                            evencell = !evencell;
-                        }
-                    }
-                    i += stepi;
-                }
-            }
-            j += stepj;
-        }
-    } else {
-        // iterate over cells back to front
-        for (z = fromz; z != toz; z += stepz) {
-            if (zaxis[z]) {
-                int i = gridsize * (fromy + j);
-                for (y = fromy; y != toy; y += stepy) {
-                    if (yaxis[y]) {
-                        int evencell = ((fromx + y + z) & 1) == 0;
-                        for (x = fromx; x != tox; x += stepx) {
-                            if (grid3values[i + x]) {
-                                // use orthographic projection
-                                int xc = x * cellsize + midcell;
-                                int yc = y * cellsize + midcell;
-                                int zc = z * cellsize + midcell;
-                                drawx = midx + xc * xixo + yc * xiyo + zc * xizo;
-                                drawy = midy + xc * yixo + yc * yiyo + zc * yizo;
-                                if (usedepth) {
-                                    double zval = xc * zixo + yc * ziyo + zc * zizo;
-                                    int layer = depthlayers * (zval + zdepth) / zdepth2;
-                                    if (evencell) {
-                                        Draw3DCell(drawx - evenw, drawy - evenw, eclips[layer - mindepth]);
-                                    } else {
-                                        Draw3DCell(drawx - oddw, drawy - oddw, oclips[layer - mindepth]);
-                                    }
-                                } else {
-                                    if (evencell) {
-                                        Draw3DCell(drawx - evenw, drawy - evenw, eclip);
-                                    } else {
-                                        Draw3DCell(drawx - oddw, drawy - oddw, oclip);
-                                    }
-                                }
-                            }
-                            evencell = !evencell;
-                        }
-                    }
-                    i += stepi;
-                }
-            }
-            j += stepj;
+            lp += minorstep;
         }
     }
 }
 
 // -----------------------------------------------------------------------------
 
-void Overlay::Display3DBusyBoxesEditing(const int midx, const int midy, const int stepi, const int stepj, const bool editing) {
-    // iterate over the grid in the order specified
-    const unsigned char *grid3values = grid3d.GetValues();
-    int x, y, z;
+void Overlay::Draw3DCube(const Cell3D &cell, const double inset, const unsigned int rgba, const bool solid) {
+    // bits 0, 1 and 2 of a corner's index are set if it has the maximum x, y and z coordinate;
+    // the faces are in the same order as faceshade and their corners are in cyclic order
+    static const int facecorners[6][4] = {
+        {0,2,6,4}, {1,3,7,5}, {0,1,5,4}, {2,3,7,6}, {0,1,3,2}, {4,5,7,6}
+    };
+    static const int edgecorners[12][2] = {
+        {0,1}, {2,3}, {4,5}, {6,7},     // parallel to x axis
+        {0,2}, {1,3}, {4,6}, {5,7},     // parallel to y axis
+        {0,4}, {1,5}, {2,6}, {3,7}      // parallel to z axis
+    };
+    // bit i is set if edge i belongs to the face
+    static const int faceedges[6] = {
+        (1<<4) | (1<<6) | (1<<8)  | (1<<10),
+        (1<<5) | (1<<7) | (1<<9)  | (1<<11),
+        (1<<0) | (1<<2) | (1<<8)  | (1<<9),
+        (1<<1) | (1<<3) | (1<<10) | (1<<11),
+        (1<<0) | (1<<1) | (1<<4)  | (1<<5),
+        (1<<2) | (1<<3) | (1<<6)  | (1<<7)
+    };
 
-    // lookup busyboxes clips
-    const Clip **evenclips = NULL;
-    const Clip **oddclips = NULL;
-    const Clip **historyclips = NULL;
-    const Clip *evenclip = NULL;
-    const Clip *oddclip = NULL;
-    const Clip *historyclip = NULL;
-    int evenw = 0;
-    int oddw = 0;
-    int historyw = 0;
-    double zd = 0;
-    double zd2 = 0;
-    const bool usedepth = (depthshading && celltype != point);
+    const double half = cellwidth * 0.5 - inset;
 
-    // get history clip
-    if (showhistory > 0) {
-        int numclips;
-        if (fadehistory) {
-            historyclips = clipmanager.GetHistoryClips(&numclips);
-            historyclip = *historyclips;
-            historyw = historyclip->cwd;
-        } else {
-            historyclip = clipmanager.GetHistoryClip(&historyw);
+    // up to 3 faces are visible, and they can be different for each cube
+    const bool visible[6] = {
+        eyex < cell.x - half, eyex > cell.x + half,
+        eyey < cell.y - half, eyey > cell.y + half,
+        eyez < cell.z - half, eyez > cell.z + half
+    };
+
+    // project the corners
+    double cornerx[8], cornery[8];
+    for (int i = 0; i < 8; i++) {
+        const double x = cell.x + ((i & 1) ? half : -half);
+        const double y = cell.y + ((i & 2) ? half : -half);
+        const double z = cell.z + ((i & 4) ? half : -half);
+        const double scale = eyedist / (eyedist + x * zixo + y * ziyo + z * zizo);
+        cornerx[i] = mid3dx + (x * xixo + y * xiyo + z * xizo) * scale;
+        cornery[i] = mid3dy + (x * yixo + y * yiyo + z * yizo) * scale;
+    }
+
+    int edges = 0;
+    for (int f = 0; f < 6; f++) {
+        if (visible[f]) {
+            double px[4], py[4];
+            for (int i = 0; i < 4; i++) {
+                px[i] = cornerx[facecorners[f][i]];
+                py[i] = cornery[facecorners[f][i]];
+            }
+            Fill3DFace(px, py, solid ? AdjustRGB(rgba, cell.shade - faceshade[f]) : rgba);
+            edges |= faceedges[f];
         }
     }
-    // check for depth shading
-    if (usedepth) {
-        // get the depth shading clip lists
-        int numevenclips, numoddclips;
-        evenclips = clipmanager.GetEvenClips(&numevenclips);
-        oddclips = clipmanager.GetOddClips(&numoddclips);
-        // get width of first clip in each list
-        evenclip = *evenclips;
-        evenw = evenclip->cwd;
-        oddclip = *oddclips;
-        oddw = oddclip->cwd;
-        zd = gridsize * cellsize * 0.5;
-        zd2 = zd + zd;
-    } else {
-        // get the odd and even clips
-        evenclip = clipmanager.GetEvenClip(&evenw);
-        oddclip = clipmanager.GetOddClip(&oddw);
+
+    if (solid) {
+        // draw the visible edges if the cube is big enough
+        const double len = 2 * half * cell.scale / pixelscale;
+        if (len >= 4) {
+            // use a lighter color for small cubes so that edges fade away as cubes get further away
+            const int gray = len < 8 ? int(60 + (8 - len) * 30) : 60;
+            const unsigned int grayrgba = BYTE2RED(gray) | BYTE2GREEN(gray) | BYTE2BLUE(gray) | AMASK;
+            const unsigned int edgergba = AdjustRGB(grayrgba, cell.shade);
+            const double width = pixelscale * (1 + int(len / 40));
+            for (int e = 0; e < 12; e++) {
+                if (edges & (1 << e)) {
+                    const int a = edgecorners[e][0];
+                    const int b = edgecorners[e][1];
+                    Draw3DEdge(cornerx[a], cornery[a], cornerx[b], cornery[b], width, edgergba);
+                }
+            }
+        }
     }
-    int selectw = 0;
-    const Clip *selectclip = clipmanager.GetSelectClip(&selectw);
-    int pastew = 0;
-    const Clip *pasteclip = clipmanager.GetPasteClip(&pastew);
-    int activew = 0;
-    const Clip *activeclip = clipmanager.GetActiveClip(&activew);
-    int evenlivenotw = 0;
-    const Clip *evenlivenotclip = clipmanager.GetEvenLiveNotActiveClip(&evenlivenotw);
-    int oddlivenotw = 0;
-    const Clip *oddlivenotclip = clipmanager.GetOddLiveNotActiveClip(&oddlivenotw);
-    int selectnotw = 0;
-    const Clip *selectnotclip = clipmanager.GetSelectNotActiveClip(&selectnotw);
-    int historynotw = 0;
-    const Clip *historynotclip = clipmanager.GetHistoryNotActiveClip(&historynotw);
-    evenw >>= 1;
-    oddw >>= 1;
-    selectw >>= 1;
-    pastew >>= 1;
-    activew >>= 1;
-    evenlivenotw >>= 1;
-    oddlivenotw >>= 1;
-    selectnotw >>= 1;
-    historyw >>= 1;
-    historynotw >>= 1;
-    const double zdepth = zd;
-    const double zdepth2 = zd2;
+}
 
-    // lookup the select, paste, active and history grids
-    const unsigned char *select3values = select3d.GetValues();
-    const unsigned char *paste3values = paste3d.GetValues();
-    const unsigned char *active3values = active3d.GetValues();
-    const unsigned char *history3values = history3d.GetValues();
+// -----------------------------------------------------------------------------
 
-    unsigned char gv = 0;
-    unsigned char sv = 0;
-    unsigned char pv = 0;
-    unsigned char av = 0;
-    unsigned char hv = 0;
-    int ix;
-    int drawx, drawy;
-    const Clip *liveclip = NULL;
-    int livew = evenw;  // assume odd and even clips are the same size
+static unsigned int SpherePixel(const double dist, const double radius, const double pixelscale,
+                                const unsigned int rgba, const double increment, const int shade) {
+    // Return the color of a sphere's pixel at the given distance from the middle.
+    // The alpha component is < 255 if the pixel is only partly covered.
+    const double coverage = radius + 0.5 - dist;
+    if (coverage <= 0) return 0;
+
+    // increment the RGB components for each pixel nearer the middle
+    const double depth = radius - pixelscale - dist;    // distance from inside of outline
+    const int inc = depth > 0 ? int(depth / pixelscale * increment) : 0;
+    unsigned int result = AdjustRGB(rgba | AMASK, inc);
+    if (depth < 0.5) {
+        // blend with the black outline
+        const double body = depth > -0.5 ? depth + 0.5 : 0;
+        result = BYTE2RED((unsigned int)(RED2BYTE(result) * body)) |
+                 BYTE2GREEN((unsigned int)(GREEN2BYTE(result) * body)) |
+                 BYTE2BLUE((unsigned int)(BLUE2BYTE(result) * body)) | AMASK;
+    }
+    result = AdjustRGB(result, shade);
+    if (coverage < 1.0) {
+        result = (result & ~AMASK) | BYTE2ALPHA((unsigned int)(coverage * 255));
+    }
+    return result;
+}
+
+// -----------------------------------------------------------------------------
+
+void Overlay::Draw3DSphere(const Cell3D &cell, const bool evencell, const unsigned int rgba, const double increment) {
+    // Draw a sphere with a black outline.  The given color is used at the rim and then
+    // the RGB components are incremented for each pixel nearer the middle.
+    // (Perspective projection should really turn a sphere into a slightly elongated
+    // ellipse if it's not in the middle of the view, but the difference is tiny.)
+
+    // add 1 so that orthogonally adjacent spheres touch
+    double radius = (cellwidth * cell.scale + pixelscale) * 0.5;
+
+    // Small spheres can be very numerous, so get their pixels from a table indexed by the
+    // square of the distance from the middle.  Spheres at almost the same depth have almost
+    // the same radius and shade so they can share a table.
+    const int tablestep = 8;
+    const double maxradius = 12;
+    const std::vector<unsigned int> *table = NULL;
+    if (radius < maxradius) {
+        SphereTable &entry = spheretables[cell.depthlevel * 2 + (evencell ? 1 : 0)];
+        if (entry.pixels.empty()) {
+            entry.radius = radius;
+            const int size = int((radius + 0.5) * (radius + 0.5) * tablestep) + 2;
+            for (int i = 0; i < size; i++) {
+                entry.pixels.push_back(SpherePixel(sqrt((i + 0.5) / tablestep), radius, pixelscale,
+                                                   rgba, increment, cell.shade));
+            }
+        }
+        radius = entry.radius;
+        table = &entry.pixels;
+    }
+
+    const double outer2 = (radius + 0.5) * (radius + 0.5);
+    int row = int(ceil(cell.drawy - radius - 0.5));
+    int lastrow = int(floor(cell.drawy + radius + 0.5));
+    if (row < 0) row = 0;
+    if (lastrow >= ht) lastrow = ht - 1;
+    for (; row <= lastrow; row++) {
+        const double dy = row - cell.drawy;
+        const double dy2 = dy * dy;
+        if (dy2 >= outer2) continue;
+        const double span = sqrt(outer2 - dy2);
+        int col = int(ceil(cell.drawx - span));
+        int lastcol = int(floor(cell.drawx + span));
+        if (col < 0) col = 0;
+        if (lastcol >= wd) lastcol = wd - 1;
+        unsigned int *lp = ((unsigned int*)pixmap) + row * wd + col;
+        for (; col <= lastcol; col++) {
+            const double dx = col - cell.drawx;
+            const double dist2 = dx * dx + dy2;
+            const unsigned int source = table ? (*table)[int(dist2 * tablestep)] :
+                SpherePixel(sqrt(dist2), radius, pixelscale, rgba, increment, cell.shade);
+            const unsigned int pa = ALPHA2BYTE(source);
+            if (pa == 255) {
+                *lp = source;
+            } else if (pa > 0) {
+                const unsigned int alpha = pa + 1;
+                const unsigned int invalpha = 256 - pa;
+                const unsigned int dest = *lp;
+                ALPHABLENDOPAQUEDEST(source, dest, lp, alpha, invalpha);
+            }
+            lp++;
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+
+void Overlay::Draw3DPoint(const Cell3D &cell, const Clip *clipptr) {
+    // points are always the same size
+    const int x = int(floor(cell.drawx + 0.5)) - (clipptr->cwd >> 1);
+    const int y = int(floor(cell.drawy + 0.5)) - (clipptr->cht >> 1);
+    Draw3DCell(x, y, clipptr);
+}
+
+// -----------------------------------------------------------------------------
+
+void Overlay::Draw3DLiveCell(const Cell3D &cell, const bool evencell) {
+    const bool busyboxes = ruletype == bb || ruletype == bbw;
+    const Clip *clipptr;
+    if (busyboxes) {
+        clipptr = evencell ? clipmanager.GetEvenClip(NULL) : clipmanager.GetOddClip(NULL);
+    } else {
+        clipptr = clipmanager.GetLiveClip(NULL);
+    }
+    if (celltype == cube) {
+        Draw3DCube(cell, cubeinset, ClipColor(clipptr), true);
+    } else if (celltype == sphere) {
+        const double diameter = cellwidth * cell.scale / pixelscale + 1;
+        double increment;
+        if (busyboxes) {
+            increment = diameter < 50 ? 8 - diameter / 10 : 3;
+        } else {
+            // go from gray at the rim to white in the middle
+            increment = diameter > 6 ? 127 / (diameter / 2 - 2) : 127;
+        }
+        Draw3DSphere(cell, evencell, ClipColor(clipptr), increment);
+    } else {
+        Draw3DPoint(cell, clipptr);
+    }
+}
+
+// -----------------------------------------------------------------------------
+
+void Overlay::Draw3DTranslucentCell(const Cell3D &cell, const Clip *clipptr) {
+    // leave a small gap between adjacent cells
+    Draw3DCube(cell, 0.5 * pixelscale, ClipColor(clipptr), false);
+}
+
+// -----------------------------------------------------------------------------
+
+void Overlay::Draw3DHistoryCell(const Cell3D &cell, const unsigned char age) {
+    if (fadehistory) {
+        int numclips;
+        const Clip **historyclips = clipmanager.GetHistoryClips(&numclips);
+        Draw3DTranslucentCell(cell, historyclips[showhistory - age]);
+    } else {
+        Draw3DTranslucentCell(cell, clipmanager.GetHistoryClip(NULL));
+    }
+}
+
+// -----------------------------------------------------------------------------
+
+void Overlay::Display3DNormal() {
+    const unsigned char *grid3values = grid3d.GetValues();
+    const int N = gridsize;
+    std::vector<int> xorder, yorder, zorder;
+    Get3DCellOrder(drawminx, drawmaxx, eyex, xorder);
+    Get3DCellOrder(drawminy, drawmaxy, eyey, yorder);
+    Get3DCellOrder(drawminz, drawmaxz, eyez, zorder);
+    Cell3D cell;
+
+    // opaque points are drawn as single pixels
+    const bool busyboxes = ruletype == bb || ruletype == bbw;
+    const unsigned int evenrgba = ClipColor(busyboxes ? clipmanager.GetEvenClip(NULL) : clipmanager.GetLiveClip(NULL));
+    const unsigned int oddrgba = ClipColor(busyboxes ? clipmanager.GetOddClip(NULL) : clipmanager.GetLiveClip(NULL));
+    const bool drawpixels = celltype == point && (evenrgba & oddrgba & AMASK) == AMASK;
 
     // iterate over cells back to front
-    int j = gridsize * fromz;
-    for (z = fromz; z != toz; z += stepz) {
-        int i = gridsize * (fromy + j);
-        for (y = fromy; y != toy; y += stepy) {
-            int evencell = ((fromx + y + z) & 1) == 0;
-            for (x = fromx; x != tox; x += stepx) {
-                ix = i + x;
-                gv = grid3values[ix];
-                sv = select3values[ix];
-                pv = paste3values[ix];
-                av = active3values[ix];
-                hv = history3values[ix];
-                if (gv || sv || pv || av || hv) {
-                    // use orthographic projection
-                    int xc = x * cellsize + midcell;
-                    int yc = y * cellsize + midcell;
-                    int zc = z * cellsize + midcell;
-                    if (usedepth) {
-                        double zval = xc * zixo + yc * ziyo + zc * zizo;
-                        int layer = depthlayers * (zval + zdepth) / zdepth2 - mindepth;
-                        if (evencell) {
-                            liveclip = evenclips[layer];
-                        } else {
-                            liveclip = oddclips[layer];
+    for (size_t k = 0; k < zorder.size(); k++) {
+        const int z = zorder[k];
+        if (!zaxis[z]) continue;
+        for (size_t j = 0; j < yorder.size(); j++) {
+            const int y = yorder[j];
+            if (!yaxis[y]) continue;
+            const unsigned char *row = grid3values + N * (y + N * z);
+            for (size_t i = 0; i < xorder.size(); i++) {
+                const int x = xorder[i];
+                if (row[x] && Project3DCell(x, y, z, cell)) {
+                    const bool evencell = ((x + y + z) & 1) == 0;
+                    if (drawpixels) {
+                        const int px = int(floor(cell.drawx + 0.5));
+                        const int py = int(floor(cell.drawy + 0.5));
+                        if (PixelInTarget(px, py)) {
+                            *(((unsigned int*)pixmap) + py * wd + px) = evencell ? evenrgba : oddrgba;
                         }
                     } else {
-                        if (evencell) {
-                            liveclip = evenclip;
-                        } else {
-                            liveclip = oddclip;
-                        }
-                    }
-                    drawx = midx + xc * xixo + yc * xiyo + zc * xizo;
-                    drawy = midy + xc * yixo + yc * yiyo + zc * yizo;
-                    // check for editing
-                    if (editing) {
-                        // draw the cell
-                        if (av) {
-                            // cell is within active plane
-                            if (gv) {
-                                // draw live cell
-                                Draw3DCell(drawx - livew, drawy - livew, liveclip);
-                            }
-                            // draw active plane cell
-                            Draw3DCell(drawx - activew, drawy - activew, activeclip);
-                            if (sv) {
-                                // draw selected cell
-                                Draw3DCell(drawx - selectw, drawy - selectw, selectclip);
-                            }
-                            // check for history
-                            if (hv) {
-                                // draw history cell
-                                if (fadehistory) {
-                                    Draw3DCell(drawx - historyw, drawy - historyw, historyclips[showhistory - hv]);
-                                } else {
-                                    Draw3DCell(drawx - historyw, drawy - historyw, historyclip);
-                                }
-                            }
-                        } else {
-                            // cell is outside of active plan
-                            if (gv) {
-                                // draw live cell as a point
-                                if (evencell) {
-                                    Draw3DCell(drawx - evenlivenotw, drawy - evenlivenotw, evenlivenotclip);
-                                } else {
-                                    Draw3DCell(drawx - oddlivenotw, drawy - oddlivenotw, oddlivenotclip);
-                                }
-                            }
-                            if (sv) {
-                                // draw selected cell as a point
-                                Draw3DCell(drawx - selectnotw, drawy - selectnotw, selectnotclip);
-                            }
-                            if (hv) {
-                                // draw history cell as a point
-                                Draw3DCell(drawx - historynotw, drawy - historynotw, historynotclip);
-                            }
-                        }
-                    } else {
-                        // active plane is not displayed
-                        if (gv) {
-                            // draw live cell
-                            Draw3DCell(drawx - livew, drawy - livew, liveclip);
-                        }
-                        if (sv) {
-                            // draw selected cell
-                            Draw3DCell(drawx - selectw, drawy - selectw, selectclip);
-                        }
-                        // check for history
-                        if (hv) {
-                            // draw history cell
-                            if (fadehistory) {
-                                Draw3DCell(drawx - historyw, drawy - historyw, historyclips[showhistory - hv]);
-                            } else {
-                                Draw3DCell(drawx - historyw, drawy - historyw, historyclip);
-                            }
-                        }
-                    }
-                    // check for paste
-                    if (pv) {
-                        // draw live cell
-                        Draw3DCell(drawx - livew, drawy - livew, liveclip);
-                        // draw paste cell
-                        Draw3DCell(drawx - pastew, drawy - pastew, pasteclip);
+                        Draw3DLiveCell(cell, evencell);
                     }
                 }
-                evencell = !evencell;
             }
-            i += stepi;
         }
-        j += stepj;
+    }
+}
+
+// -----------------------------------------------------------------------------
+
+void Overlay::Display3DEditing(const bool editing) {
+    const bool busyboxes = ruletype == bb || ruletype == bbw;
+    const int N = gridsize;
+    std::vector<int> xorder, yorder, zorder;
+    Get3DCellOrder(drawminx, drawmaxx, eyex, xorder);
+    Get3DCellOrder(drawminy, drawmaxy, eyey, yorder);
+    Get3DCellOrder(drawminz, drawmaxz, eyez, zorder);
+    Cell3D cell;
+
+    // select, paste, active and not active clips
+    const Clip *selectclip = clipmanager.GetSelectClip(NULL);
+    const Clip *pasteclip = clipmanager.GetPasteClip(NULL);
+    const Clip *activeclip = clipmanager.GetActiveClip(NULL);
+    const Clip *livenotclip = clipmanager.GetLiveNotActiveClip(NULL);
+    const Clip *evenlivenotclip = clipmanager.GetEvenLiveNotActiveClip(NULL);
+    const Clip *oddlivenotclip = clipmanager.GetOddLiveNotActiveClip(NULL);
+    const Clip *selectnotclip = clipmanager.GetSelectNotActiveClip(NULL);
+    const Clip *historynotclip = clipmanager.GetHistoryNotActiveClip(NULL);
+
+    // lookup the live, select, paste, active and history grids
+    const unsigned char *grid3values = grid3d.GetValues();
+    const unsigned char *select3values = select3d.GetValues();
+    const unsigned char *paste3values = paste3d.GetValues();
+    const unsigned char *active3values = active3d.GetValues();
+    const unsigned char *history3values = history3d.GetValues();
+
+    // iterate over cells back to front
+    for (size_t k = 0; k < zorder.size(); k++) {
+        const int z = zorder[k];
+        for (size_t j = 0; j < yorder.size(); j++) {
+            const int y = yorder[j];
+            const int rowstart = N * (y + N * z);
+            for (size_t i = 0; i < xorder.size(); i++) {
+                const int x = xorder[i];
+                const int ix = rowstart + x;
+                const unsigned char gv = grid3values[ix];
+                const unsigned char sv = select3values[ix];
+                const unsigned char pv = paste3values[ix];
+                const unsigned char av = active3values[ix];
+                const unsigned char hv = history3values[ix];
+                if (!(gv || sv || pv || av || hv)) continue;
+                if (!Project3DCell(x, y, z, cell)) continue;
+
+                const bool evencell = ((x + y + z) & 1) == 0;
+                if (editing && !av) {
+                    // cell is outside the active plane so draw points
+                    if (gv) {
+                        if (busyboxes) {
+                            Draw3DPoint(cell, evencell ? evenlivenotclip : oddlivenotclip);
+                        } else {
+                            Draw3DPoint(cell, livenotclip);
+                        }
+                    }
+                    if (sv) Draw3DPoint(cell, selectnotclip);
+                    if (hv) Draw3DPoint(cell, historynotclip);
+                } else {
+                    if (gv) Draw3DLiveCell(cell, evencell);
+                    if (av) Draw3DTranslucentCell(cell, activeclip);
+                    if (sv) Draw3DTranslucentCell(cell, selectclip);
+                    if (hv) Draw3DHistoryCell(cell, hv);
+                }
+                if (pv) {
+                    Draw3DLiveCell(cell, evencell);
+                    Draw3DTranslucentCell(cell, pasteclip);
+                }
+            }
+        }
     }
 }
 
@@ -8739,27 +8549,12 @@ void Overlay::UpdateBoundingBoxFromHistory() {
     }
 
     // adjust drawing range to include history bounding box
-    if (stepx < 0) {
-        if (hminx < tox) tox = hminx;
-        if (hmaxx > fromx) fromx = hmaxx;
-    } else {
-        if (hminx < fromx) fromx = hminx;
-        if (hmaxx > tox) tox = hmaxx;
-    }
-    if (stepy < 0) {
-        if (hminy < toy) toy = hminy;
-        if (hmaxy > fromy) fromy = hmaxy;
-    } else {
-        if (hminy < fromy) fromy = hminy;
-        if (hmaxy > toy) toy = hmaxy;
-    }
-    if (stepz < 0) {
-        if (hminz < toz) toz = hminz;
-        if (hmaxz > fromz) fromz = hmaxz;
-    } else {
-        if (hminz < fromz) fromz = hminz;
-        if (hmaxz > toz) toz = hmaxz;
-    }
+    if (hminx < drawminx) drawminx = hminx;
+    if (hmaxx > drawmaxx) drawmaxx = hmaxx;
+    if (hminy < drawminy) drawminy = hminy;
+    if (hmaxy > drawmaxy) drawmaxy = hmaxy;
+    if (hminz < drawminz) drawminz = hminz;
+    if (hmaxz > drawmaxz) drawmaxz = hmaxz;
 }
 
 // -----------------------------------------------------------------------------
