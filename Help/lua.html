@@ -1854,6 +1854,54 @@ the implementation details):
 </p>
 
 <p>
+The following modules are used by the scripts in Scripts/Lua/Rule-Generators and
+Scripts/Lua/Margolus to create .rule files.  A script needs to load each module it uses;
+for example, <b>local rt = require "gplus.RuleTree"</b>.
+See the comments in each file for details:
+<p>
+<dd>
+<table cellspacing=0 cellpadding=0>
+<tr>
+   <td><b>gplus.<a href="edit:Scripts/Lua/gplus/BuiltinIcons.lua">BuiltinIcons</a></b></td><td width=10> </td>
+   <td> &mdash; XPM data for Golly's built-in icons</td>
+</tr>
+<tr>
+   <td><b>gplus.<a href="edit:Scripts/Lua/gplus/EmulateHexagonal.lua">EmulateHexagonal</a></b></td><td width=10> </td>
+   <td> &mdash; emulate a hexagonal rule table</td>
+</tr>
+<tr>
+   <td><b>gplus.<a href="edit:Scripts/Lua/gplus/EmulateMargolus.lua">EmulateMargolus</a></b></td><td width=10> </td>
+   <td> &mdash; emulate a Margolus or square4_* rule table</td>
+</tr>
+<tr>
+   <td><b>gplus.<a href="edit:Scripts/Lua/gplus/EmulateOneDimensional.lua">EmulateOneDimensional</a></b></td><td width=10> </td>
+   <td> &mdash; emulate a oneDimensional rule table</td>
+</tr>
+<tr>
+   <td><b>gplus.<a href="edit:Scripts/Lua/gplus/EmulateTriangular.lua">EmulateTriangular</a></b></td><td width=10> </td>
+   <td> &mdash; emulate a triangularVonNeumann or triangularMoore rule table</td>
+</tr>
+<tr>
+   <td><b>gplus.<a href="edit:Scripts/Lua/gplus/ReadRuleTable.lua">ReadRuleTable</a></b></td><td width=10> </td>
+   <td> &mdash; read a .table file</td>
+</tr>
+<tr>
+   <td><b>gplus.<a href="edit:Scripts/Lua/gplus/RuleTree.lua">RuleTree</a></b></td><td width=10> </td>
+   <td> &mdash; create rule trees and .rule files</td>
+</tr>
+<tr>
+   <td><b>gplus.<a href="edit:Scripts/Lua/gplus/WriteBMP.lua">WriteBMP</a></b></td><td width=10> </td>
+   <td> &mdash; write a .bmp file</td>
+</tr>
+<tr>
+   <td><b>gplus.<a href="edit:Scripts/Lua/gplus/WriteRuleTable.lua">WriteRuleTable</a></b></td><td width=10> </td>
+   <td> &mdash; write a .table file</td>
+</tr>
+</table>
+</dd>
+</p>
+
+<p>
 Most of the supplied Lua scripts use <b>gplus</b>, but it isn't compulsory.
 You might prefer to create your own package for use in the scripts you write.
 If a script calls <b>require "foo"</b> then Golly will look for foo.lua

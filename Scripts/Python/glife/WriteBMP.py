@@ -37,7 +37,7 @@ def WriteBMP(pixels,filename):
     # generates the pixels row by row.  The row_mod and padding
     # stuff is necessary to ensure that the byte count for each
     # row is divisible by 4.  This is part of the specification.
-    bytes = ''
+    bytes = b''
     for row in range(d['height']-1,-1,-1): # (BMPs are encoded left-to-right from the bottom-left)
         for column in range(d['width']):
             r,g,b = pixels[row][column]
@@ -48,7 +48,7 @@ def WriteBMP(pixels,filename):
             padding = 0
         else:
             padding = (4 - row_mod)
-        padbytes = ''
+        padbytes = b''
         for i in range(padding):
             x = struct.pack('<B',0)
             padbytes = padbytes + x

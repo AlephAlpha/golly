@@ -198,7 +198,7 @@ def TriangularTransitionsToRuleTree_CheckerboardMethod(neighborhood,n_states,tra
     golly.show("Compressing rule tree and saving to file...")
     tree.write(golly.getdir('rules') + rule_name + '.tree')
 
-def MakeTriangularIcons_SplittingMethod(n_states,colors,force_background,rule_name):
+def MakeTriangularIcons_SplittingMethod(n_states,colors,force_background,rule_name,background_color=(0,0,0)):
     
     width = 31*(n_states*n_states-1)
     if force_background and n_states>2:
@@ -379,7 +379,7 @@ def EmulateTriangular(neighborhood,n_states,transitions_list,input_filename):
     # make a rule tree and some icons
     if n_states <= 16:
         TriangularTransitionsToRuleTree_SplittingMethod(neighborhood,n_states,transitions_list,rule_name)
-        pixels = MakeTriangularIcons_SplittingMethod(n_states,colors,force_background,rule_name)
+        pixels = MakeTriangularIcons_SplittingMethod(n_states,colors,force_background,rule_name,background_color)
         total_states = n_states * n_states
     elif neighborhood=='triangularVonNeumann' and n_states <= 128:
         TriangularTransitionsToRuleTree_CheckerboardMethod(neighborhood,n_states,transitions_list,rule_name)

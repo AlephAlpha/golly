@@ -216,7 +216,7 @@ def create_average_colors(iconsection):
 
 def get_color_section(rulepath):
     colordata = ""
-    rulefile = open(rulepath,"rU")
+    rulefile = open(rulepath,"r")
     copylines = False
     for line in rulefile:
         if line.startswith("@COLORS"):

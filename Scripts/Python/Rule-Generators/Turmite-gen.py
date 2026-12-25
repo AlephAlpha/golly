@@ -229,7 +229,7 @@ while True: # (we break out if ok)
     turmite_turns = False
     for state in range(ns):
         for color in range(nc):
-            if not action_table[state][color][0] in [1,4]: # forward or u-turn
+            if not action_table[state][color][1] in [1,4]: # forward or u-turn
                 turmite_turns = True
     if not turmite_turns:
         is_rule_acceptable = False

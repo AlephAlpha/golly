@@ -8,6 +8,16 @@
 <p>
 <ul>
 <li> <a href="open:Scripts/Lua/3D.lua">3D.lua</a> uses perspective projection (thanks to Claude).
+<li> Added Lua versions of the Python scripts for creating .rule files and editing icons
+     (see Scripts/Lua/Rule-Generators) and for working with Margolus rules (see Scripts/Lua/Margolus).
+     The new <a href="lua.html#gplus">gplus</a> modules used by these scripts are based on
+     the corresponding glife modules.
+<li> Fixed some bugs in the Python versions:
+     RuleTableToTree.py could fail if a triangular rule had a .colors file that set the color of state 0,
+     icon-exporter.py could fail with recent versions of Python,
+     Margolus/export.py failed if the pattern's bounding box had any cells in state 0,
+     glife's WriteBMP function didn't work in Python 3,
+     and the random examples in Turmite-gen.py and TriTurmite-gen.py could be turmites that never turn.
 </ul>
 
 <p>

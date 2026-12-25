@@ -296,7 +296,7 @@ After the @RULE line and before the next section (or end of file) you can
 include any amount of arbitrary text, so this is the place to include a
 description of the rule or any other documentation.
 If the .rule file has a @TREE section then this is a good place to put
-the Python transition function that was used to create the tree data.
+the Lua or Python transition function that was used to create the tree data.
 
 
 <p><a name="table"></a>&nbsp;<br>
@@ -332,8 +332,9 @@ The following descriptors must appear before other content:
 the CA update step. Must be one of: <b>vonNeumann</b>, <b>Moore</b>,
 <b>hexagonal</b>, <b>oneDimensional</b>.</li> Other neighborhoods are
 supported through emulation, using
-<a href="open:Scripts/Python/Rule-Generators/RuleTableToTree.py">RuleTableToTree.py</a>,
-see the <a href="http://github.com/GollyGang/ruletablerepository/wiki/RoadMap">RoadMap</a>
+<a href="open:Scripts/Lua/Rule-Generators/RuleTableToTree.lua">RuleTableToTree.lua</a>
+or <a href="open:Scripts/Python/Rule-Generators/RuleTableToTree.py">RuleTableToTree.py</a>.
+See the <a href="http://github.com/GollyGang/ruletablerepository/wiki/RoadMap">RoadMap</a>
 for a full list.
 
 <li><b>symmetries:</b> can be <b>none</b>, <b>permute</b> or one of the symmetries
@@ -402,11 +403,15 @@ use the first one it finds.)
 <p>
 A detailed description of a rule tree is provided below, but most people don't
 need to know these details because Golly provides a number of tools for creating rule trees.
-The make-ruletree.py script in Scripts/Python/Rule-Generators can convert a Python
+The <a href="edit:Scripts/Lua/Rule-Generators/make-ruletree.lua">make-ruletree.lua</a>
+script in Scripts/Lua/Rule-Generators can convert a Lua
 transition function (passed via the clipboard) into a rule tree.
 The script will either create a new .rule file or update the @TREE
 section in an existing .rule file.
-Another script, RuleTableToTree.py, does much the same job using a
+(If you prefer to write the transition function in Python then use
+<a href="edit:Scripts/Python/Rule-Generators/make-ruletree.py">make-ruletree.py</a>
+in Scripts/Python/Rule-Generators.)
+Another script, RuleTableToTree.lua (or RuleTableToTree.py), does much the same job using a
 requested .table file as input.
 
 <p>
@@ -681,20 +686,23 @@ One way to create XPM icons is to use a painting application that can write .xpm
 Their contents can then be pasted into a .rule file with a small amount of editing.
 
 <p>
-Another way is to use two Python scripts called icon-importer.py
-and icon-exporter.py (both can be found in Scripts/Python/Rule-Generators).
+Another way is to use two Lua scripts called
+<a href="open:Scripts/Lua/Rule-Generators/icon-importer.lua">icon-importer.lua</a> and
+<a href="open:Scripts/Lua/Rule-Generators/icon-exporter.lua">icon-exporter.lua</a>
+(both can be found in Scripts/Lua/Rule-Generators).
+There are equivalent Python scripts in Scripts/Python/Rule-Generators.
 These scripts allow Golly to be used as an icon editor.  Here's how:
 
 <p>
 <b>Step 1:</b> Switch to the rule whose icons you wish to change or create
-and then run icon-importer.py.
+and then run icon-importer.lua.
 This will create a new layer called "imported icons for <i>rulename</i>"
-(the name will be used by icon-exporter.py, so don't change it).
+(the name will be used by icon-exporter.lua, so don't change it).
 The script searches for <i>rulename</i>.rule in
 <a href="prefs:control">your rules folder</a>,
 then in the supplied Rules folder.  If found, it extracts any @ICONS data
 and displays the icon bitmaps in gray boxes.  The location of these
-boxes will be used by icon-exporter.py, so don't move them.
+boxes will be used by icon-exporter.lua, so don't move them.
 
 <p>
 If the @ICONS data is missing icons at a particular size then the script
@@ -714,7 +722,7 @@ Golly isn't as powerful as a full-blown painting app, but hopefully it's
 sufficient for such small images.
 
 <p>
-<b>Step 3:</b> When you've finshed editing, run icon-exporter.py.
+<b>Step 3:</b> When you've finished editing, run icon-exporter.lua.
 This script will extract the icon data and create a suitable @ICONS section
 in <i>rulename</i>.rule in your rules folder (the script will never create or
 modify a .rule file in the supplied Rules folder).
@@ -733,7 +741,7 @@ so the RuleLoader algorithm will use that file when it can't find any
 @TABLE or @TREE section in the .rule file in your rules folder.
 
 <p>
-Finally, icon-exporter.py creates a new layer called "icon test" which
+Finally, icon-exporter.lua creates a new layer called "icon test" which
 uses the original rule and displays a simple pattern containing
 all live states so you can check what the new icons look like.
 
@@ -803,7 +811,7 @@ Note that a shared .rule file should contain a valid @TABLE section with an
 appropriate value for n_states (the neighborhood setting doesn't really matter,
 as long as it's legal).  This allows the RuleLoader algorithm to load it, which
 means you can switch to the Foo-shared rule in case you want to add/edit
-icons using icon-importer.py.
+icons using icon-importer.lua.
 
 <p>
 For another good example, see <a href="edit:Rules/Worm-shared.rule">Worm-shared.rule</a>
